@@ -6,8 +6,10 @@
  * Powers SAKUGRA's "Living Animation Desk & Genga Zine" visual language (inspired by Refero Pro
  * references: SuperrBook, Yellowbird / Gooper, MANA, and Japanese sakuga genga keyframe sheets).
  */
-import { PI, TAU, cos, exp, sin } from './detMath.ts';
+import { PI, TAU, cos, exp } from './detMath.ts';
 import { smoothstep } from './vectorSdf.ts';
+// copperplateBrand.ts imports this module back: only call these inside functions, never at module top level.
+import { drawSakugraEngravedWordmark, renderSakugraCopperplateLockupSvg, renderSakugraDividersMarkSvg } from './copperplateBrand.ts';
 
 const sqrt = Math.sqrt;
 
@@ -164,151 +166,7 @@ export function sdBakedStrokeSet(px: number, py: number, strokes: readonly Baked
   return d;
 }
 
-// ------------------------- Bespoke Bouncy Brush-Marker `Sakugra` Wordmark
-
-/**
- * Hand-sculpted Gooper / Gelica-inspired bouncy calligraphy strokes for `"Sakugra"`!
- * Coordinates live in glyph-height-normalized units (`y=0` cap top, `y=1.0` baseline, `y=1.32` descender).
- */
-const SAKUGRA_BRUSH_WORDMARK_LETTERS: readonly {
-  readonly ch: string;
-  readonly advance: number;
-  readonly strokes: readonly TaperedBezierStroke[];
-}[] = [
-  {
-    // Expressive bouncy Title-case `S` with plump bulb terminals
-    ch: 'S',
-    advance: 0.74,
-    strokes: [
-      {
-        pts: [0.60, 0.22, 0.56, -0.04, 0.08, -0.02, 0.10, 0.28],
-        radii: [0.115, 0.095, 0.105],
-      },
-      {
-        pts: [0.10, 0.28, 0.12, 0.54, 0.66, 0.44, 0.64, 0.76],
-        radii: [0.105, 0.118, 0.108],
-      },
-      {
-        pts: [0.64, 0.76, 0.62, 1.04, 0.12, 1.06, 0.06, 0.80],
-        radii: [0.108, 0.098, 0.122],
-      },
-    ],
-  },
-  {
-    // Lowercase `a` — round warm storybook bowl + soft kicked tail
-    ch: 'a',
-    advance: 0.66,
-    strokes: [
-      {
-        pts: [0.50, 0.44, 0.20, 0.24, 0.04, 0.52, 0.08, 0.78],
-        radii: [0.085, 0.102, 0.105],
-      },
-      {
-        pts: [0.08, 0.78, 0.12, 1.04, 0.44, 1.02, 0.50, 0.76],
-        radii: [0.105, 0.098, 0.088],
-      },
-      {
-        pts: [0.50, 0.34, 0.50, 0.58, 0.49, 0.84, 0.58, 0.98],
-        radii: [0.104, 0.098, 0.106],
-      },
-    ],
-  },
-  {
-    // Lowercase `k` — tall slightly tilted ascender + playful looped kick
-    ch: 'k',
-    advance: 0.64,
-    strokes: [
-      {
-        pts: [0.12, 0.02, 0.14, 0.34, 0.13, 0.68, 0.12, 0.98],
-        radii: [0.112, 0.098, 0.108],
-      },
-      {
-        pts: [0.54, 0.34, 0.38, 0.46, 0.24, 0.58, 0.16, 0.64],
-        radii: [0.108, 0.088, 0.075],
-      },
-      {
-        pts: [0.24, 0.58, 0.36, 0.70, 0.46, 0.86, 0.58, 0.98],
-        radii: [0.082, 0.102, 0.112],
-      },
-    ],
-  },
-  {
-    // Lowercase `u` — soft cup bowl + bouncy right stem
-    ch: 'u',
-    advance: 0.66,
-    strokes: [
-      {
-        pts: [0.10, 0.36, 0.08, 0.74, 0.12, 0.98, 0.32, 0.98],
-        radii: [0.106, 0.098, 0.096],
-      },
-      {
-        pts: [0.32, 0.98, 0.46, 0.98, 0.52, 0.82, 0.52, 0.36],
-        radii: [0.096, 0.094, 0.106],
-      },
-      {
-        pts: [0.52, 0.36, 0.52, 0.66, 0.52, 0.86, 0.58, 0.98],
-        radii: [0.102, 0.096, 0.104],
-      },
-    ],
-  },
-  {
-    // Lowercase `g` — iconic storybook double-story / looping brush descender!
-    ch: 'g',
-    advance: 0.66,
-    strokes: [
-      {
-        pts: [0.50, 0.44, 0.22, 0.24, 0.06, 0.50, 0.08, 0.74],
-        radii: [0.085, 0.102, 0.102],
-      },
-      {
-        pts: [0.08, 0.74, 0.12, 0.98, 0.44, 0.96, 0.50, 0.72],
-        radii: [0.102, 0.095, 0.088],
-      },
-      {
-        pts: [0.52, 0.36, 0.52, 0.78, 0.54, 1.18, 0.32, 1.30],
-        radii: [0.102, 0.098, 0.096],
-      },
-      {
-        pts: [0.32, 1.30, 0.14, 1.36, 0.04, 1.24, 0.12, 1.12],
-        radii: [0.096, 0.090, 0.108],
-      },
-    ],
-  },
-  {
-    // Lowercase `r` — bouncy stem + generous bulb shoulder
-    ch: 'r',
-    advance: 0.50,
-    strokes: [
-      {
-        pts: [0.12, 0.36, 0.13, 0.58, 0.12, 0.80, 0.12, 0.98],
-        radii: [0.106, 0.098, 0.108],
-      },
-      {
-        pts: [0.14, 0.54, 0.20, 0.34, 0.38, 0.30, 0.46, 0.42],
-        radii: [0.082, 0.098, 0.114],
-      },
-    ],
-  },
-  {
-    // Closing lowercase `a` with cheerful upward flick tail!
-    ch: 'a',
-    advance: 0.68,
-    strokes: [
-      {
-        pts: [0.50, 0.44, 0.20, 0.24, 0.04, 0.52, 0.08, 0.78],
-        radii: [0.085, 0.102, 0.105],
-      },
-      {
-        pts: [0.08, 0.78, 0.12, 1.04, 0.44, 1.02, 0.50, 0.76],
-        radii: [0.105, 0.098, 0.088],
-      },
-      {
-        pts: [0.50, 0.34, 0.50, 0.62, 0.48, 0.90, 0.64, 0.94],
-        radii: [0.104, 0.098, 0.108],
-      },
-    ],
-  },
-];
+// ------------------------- `Sakugra` Wordmark (routed to the Copperplate engraved serif)
 
 export interface BrushWordmarkOptions {
   readonly capHeightPx: number;
@@ -326,8 +184,9 @@ export interface BrushWordmarkOptions {
 }
 
 /**
- * Render the custom bouncy Gooper/Gelica-inspired `"Sakugra"` brush wordmark onto an RGBA8 canvas!
- * Returns the rendered width in pixels.
+ * Legacy entry point, now the Copperplate engraved-serif `"Sakugra"` (`drawSakugraEngravedWordmark`):
+ * `fillRgb` = key-plate ink, `stickerShadowRgb` = misregistered riso shadow (default vermilion).
+ * Outline / bounce / tooth options are ignored. Returns the rendered width in pixels.
  */
 export function drawSakugraBrushWordmark(
   rgba: Uint8Array,
@@ -337,95 +196,11 @@ export function drawSakugraBrushWordmark(
   y0: number,
   opts: BrushWordmarkOptions,
 ): number {
-  const h = opts.capHeightPx;
-  const bounce = opts.bounceAmpPx ?? h * 0.024;
-  const allStrokes: BakedBrushSamples[] = [];
-  let cursorX = x0;
-
-  for (let i = 0; i < SAKUGRA_BRUSH_WORDMARK_LETTERS.length; i++) {
-    const letter = SAKUGRA_BRUSH_WORDMARK_LETTERS[i];
-    const dyBounce = sin(i * 1.35 - 0.4) * bounce;
-    for (const st of letter.strokes) {
-      const scaled: TaperedBezierStroke = {
-        pts: [
-          cursorX + st.pts[0] * h,
-          y0 + st.pts[1] * h + dyBounce,
-          cursorX + st.pts[2] * h,
-          y0 + st.pts[3] * h + dyBounce,
-          cursorX + st.pts[4] * h,
-          y0 + st.pts[5] * h + dyBounce,
-          cursorX + st.pts[6] * h,
-          y0 + st.pts[7] * h + dyBounce,
-        ],
-        radii: [st.radii[0] * h, st.radii[1] * h, st.radii[2] * h],
-        bellyT: st.bellyT,
-      };
-      allStrokes.push(bakeTaperedStroke(scaled, 34));
-    }
-    cursorX += letter.advance * h;
-  }
-
-  const totalW = cursorX - x0;
-  const outPx = opts.outlinePx ?? 0;
-  const outCol = opts.outlineRgb ?? [43, 26, 7];
-  const shOff = opts.stickerShadowOffset ?? [0, 0];
-  const shCol = opts.stickerShadowRgb ?? [43, 26, 7];
-  const hasShadow = shOff[0] !== 0 || shOff[1] !== 0;
-  const toothAmp = opts.inkToothPx ?? 0.35;
-
-  const pad = Math.ceil(h * 0.22 + outPx + Math.abs(shOff[0]) + Math.abs(shOff[1]) + 6);
-  const bx0 = Math.max(0, Math.floor(x0 - pad));
-  const by0 = Math.max(0, Math.floor(y0 - pad));
-  const bx1 = Math.min(canvasW - 1, Math.ceil(x0 + totalW + pad));
-  const by1 = Math.min(canvasH - 1, Math.ceil(y0 + h * 1.42 + pad));
-  const smoothJoin = h * 0.032;
-
-  for (let y = by0; y <= by1; y++) {
-    for (let x = bx0; x <= bx1; x++) {
-      const tooth = toothAmp > 0 ? (detFbm2D(x * 0.22, y * 0.22, 409) - 0.5) * toothAmp : 0;
-
-      // 1. Optional hard zine-sticker shadow pass
-      if (hasShadow) {
-        const ds = sdBakedStrokeSet(x + 0.5 - shOff[0], y + 0.5 - shOff[1], allStrokes, smoothJoin) + tooth;
-        const shCov = 1 - smoothstep(outPx - 0.65, outPx + 0.65, ds);
-        if (shCov > 0.01) {
-          const o = (y * canvasW + x) * 4;
-          rgba[o] = Math.round(rgba[o] * (1 - shCov) + shCol[0] * shCov);
-          rgba[o + 1] = Math.round(rgba[o + 1] * (1 - shCov) + shCol[1] * shCov);
-          rgba[o + 2] = Math.round(rgba[o + 2] * (1 - shCov) + shCol[2] * shCov);
-          rgba[o + 3] = 255;
-        }
-      }
-
-      // 2. Main outline + fill pass
-      const d = sdBakedStrokeSet(x + 0.5, y + 0.5, allStrokes, smoothJoin) + tooth;
-      if (d > outPx + 1.2) continue;
-
-      const fillCov = 1 - smoothstep(-0.65, 0.65, d);
-      let r = opts.fillRgb[0];
-      let g = opts.fillRgb[1];
-      let b = opts.fillRgb[2];
-      let cov = fillCov;
-
-      if (outPx > 0) {
-        const outCov = 1 - smoothstep(outPx - 0.65, outPx + 0.65, d);
-        r = Math.round(outCol[0] * (1 - fillCov) + opts.fillRgb[0] * fillCov);
-        g = Math.round(outCol[1] * (1 - fillCov) + opts.fillRgb[1] * fillCov);
-        b = Math.round(outCol[2] * (1 - fillCov) + opts.fillRgb[2] * fillCov);
-        cov = Math.max(outCov, fillCov);
-      }
-
-      if (cov > 0.005) {
-        const o = (y * canvasW + x) * 4;
-        rgba[o] = Math.round(rgba[o] * (1 - cov) + r * cov);
-        rgba[o + 1] = Math.round(rgba[o + 1] * (1 - cov) + g * cov);
-        rgba[o + 2] = Math.round(rgba[o + 2] * (1 - cov) + b * cov);
-        rgba[o + 3] = 255;
-      }
-    }
-  }
-
-  return totalW;
+  return drawSakugraEngravedWordmark(rgba, canvasW, canvasH, x0, y0, {
+    capHeightPx: opts.capHeightPx,
+    inkRgb: opts.fillRgb,
+    risoShadowRgb: opts.stickerShadowRgb,
+  });
 }
 
 /**
@@ -705,58 +480,15 @@ export function renderKitsuneFudeSvgGroup(
   return lines.join('\n');
 }
 
-/** Standalone 512x512 SVG of the official Sakugra Kitsune-Fude Emblem (`theme = 'paper' | 'yellow'`). */
-export function renderSakugraOfficialMarkSvg(theme: 'paper' | 'yellow' = 'yellow'): string {
-  const size = 512;
-  const bg = theme === 'yellow' ? '#ffe845' : '#fffdf9';
-  const inner = renderKitsuneFudeSvgGroup(256, 262, 198, { creamStickerHalo: theme === 'yellow' });
-  return [
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" width="${size}" height="${size}" fill="none">`,
-    `  <rect x="14" y="14" width="${size - 28}" height="${size - 28}" rx="88" fill="#26170a" transform="translate(8, 10)"/>`,
-    `  <rect x="14" y="14" width="${size - 28}" height="${size - 28}" rx="88" fill="${bg}" stroke="#26170a" stroke-width="10"/>`,
-    `  ${inner}`,
-    `</svg>\n`,
-  ].join('\n');
+/**
+ * Official Sakugra mark: the Copperplate F03 Geometer's Dividers (512x512 SVG).
+ * Legacy `paper` / `yellow` themes print on vellum.
+ */
+export function renderSakugraOfficialMarkSvg(theme: 'paper' | 'yellow' | 'light' | 'dark' | 'blueprint' = 'light'): string {
+  return renderSakugraDividersMarkSvg({ theme: theme === 'dark' || theme === 'blueprint' ? theme : 'light' });
 }
 
-/** Analytical SVG Horizontal Lockup combining Concept B's Sunshine Zine Sticker Wordmark + Concept A's Brush-Spirit! */
-export function renderSakugraOfficialLockupSvg(theme: 'yellow' | 'paper' = 'yellow'): string {
-  const w = 1200;
-  const h = 360;
-  const cardBg = theme === 'yellow' ? '#ffe845' : '#fffdf9';
-  const wordFill = theme === 'yellow' ? '#fffdf9' : '#26170a';
-  const shadowFill = theme === 'yellow' ? '#26170a' : '#ffe845';
-  const capH = 126;
-  const xStart = 352;
-  const yStart = 82;
-
-  const shadowPaths: string[] = [];
-  const outlinePaths: string[] = [];
-  const fillPaths: string[] = [];
-  let cursorX = xStart;
-  for (let i = 0; i < SAKUGRA_BRUSH_WORDMARK_LETTERS.length; i++) {
-    const letter = SAKUGRA_BRUSH_WORDMARK_LETTERS[i];
-    const dy = sin(i * 1.35 - 0.4) * (capH * 0.032);
-    for (const st of letter.strokes) {
-      shadowPaths.push(taperedStrokeToSvgPath(st, cursorX + 8, yStart + dy + 9, capH, 0.036, 20));
-      outlinePaths.push(taperedStrokeToSvgPath(st, cursorX, yStart + dy, capH, 0.036, 20));
-      fillPaths.push(taperedStrokeToSvgPath(st, cursorX, yStart + dy, capH, 0, 20));
-    }
-    cursorX += letter.advance * capH;
-  }
-
-  const markGroup = renderKitsuneFudeSvgGroup(182, 184, 126, { creamStickerHalo: theme === 'yellow' });
-
-  return [
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" fill="none">`,
-    `  <rect x="18" y="18" width="${w - 36}" height="${h - 36}" rx="28" fill="#26170a" transform="translate(10, 12)"/>`,
-    `  <rect x="18" y="18" width="${w - 36}" height="${h - 36}" rx="28" fill="${cardBg}" stroke="#26170a" stroke-width="7"/>`,
-    `  ${markGroup}`,
-    `  <g fill="${shadowFill}">${shadowPaths.map((d) => `<path d="${d}"/>`).join('')}</g>`,
-    theme === 'yellow' ? `  <g fill="#26170a">${outlinePaths.map((d) => `<path d="${d}"/>`).join('')}</g>` : '',
-    `  <g fill="${wordFill}">${fillPaths.map((d) => `<path d="${d}"/>`).join('')}</g>`,
-    `</svg>\n`,
-  ]
-    .filter(Boolean)
-    .join('\n');
+/** Official 1200x360 lockup: F03 Dividers + engraved serif wordmark (legacy `paper` = `light`). */
+export function renderSakugraOfficialLockupSvg(theme: 'yellow' | 'paper' | 'light' | 'dark' = 'light'): string {
+  return renderSakugraCopperplateLockupSvg(theme === 'paper' ? 'light' : theme);
 }

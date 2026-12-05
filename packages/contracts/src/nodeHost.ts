@@ -5,7 +5,7 @@
  */
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 
 export const IS_WINDOWS = process.platform === 'win32';
@@ -164,7 +164,12 @@ export function hasLocalBrowser(): boolean {
  */
 export function isolatedToolEnv(repoRoot: string, subHome?: string): Record<string, string> {
   const tools = join(repoRoot, '.tools');
-  const tmp = join(tools, 'tmp');
+  const rawTmp = join(tools, 'tmp');
+  mkdirSync(rawTmp, { recursive: true });
+  // POSIX AF_UNIX sun_path max is 107 bytes; Chromium appends `/org.chromium.Chromium.XXXXXX/SingletonSocket` (+45 chars).
+  let pathHash = 0;
+  for (let i = 0; i < repoRoot.length; i++) pathHash = (pathHash * 31 + repoRoot.charCodeAt(i)) | 0;
+  const tmp = !IS_WINDOWS && rawTmp.length > 58 ? join(tmpdir(), `sk-${Math.abs(pathHash).toString(36)}`) : rawTmp;
   const localApp = subHome ? join(tools, subHome) : join(tools, 'localappdata');
   const appData = subHome ? join(tools, subHome) : join(tools, 'appdata');
   const xdgCache = subHome ? join(tools, subHome, 'cache') : join(tools, 'xdg-cache');

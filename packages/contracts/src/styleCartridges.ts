@@ -107,8 +107,8 @@ export const STYLE_CARTRIDGES: readonly StyleCartridgeSpec[] = [
   {
     index: 7,
     id: 'obra_dinn_stipple',
-    title: '1-Bit Obra Dinn Stipple',
-    shortCode: 'B07 // 1BIT-OBRA',
+    title: '1-Bit Maritime Stipple',
+    shortCode: 'B07 // 1BIT-STIPPLE',
     group: 'B_ENGRAVING_MONOCHROME',
     tier: 'free_core',
     kernel: 'obra_cluster_1bit',

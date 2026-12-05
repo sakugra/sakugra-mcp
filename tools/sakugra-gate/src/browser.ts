@@ -56,9 +56,10 @@ async function open(): Promise<Session> {
   await buildStudio();
   const { server, url } = await serveDist();
   try {
-    // Keep the browser's temp and profile data inside the repo-local tool directory.
-    const tmp = join(TOOLS, 'tmp');
-    const profile = join(tmp, `browser-profile-${process.pid}`);
+    // Keep the browser's temp and profile data inside isolatedToolEnv's short-socket-safe tmpdir.
+    const env = isolatedToolEnv(REPO_ROOT);
+    const tmp = env.TMPDIR ?? join(TOOLS, 'tmp');
+    const profile = join(tmp, `bp-${process.pid}`);
     mkdirSync(tmp, { recursive: true });
     mkdirSync(profile, { recursive: true });
     const browserChoice = resolveBrowserLaunch();
@@ -66,7 +67,6 @@ async function open(): Promise<Session> {
     process.env.TEMP = tmp;
     process.env.TMP = tmp;
     const { chromium } = await import('playwright-core');
-    const env = isolatedToolEnv(REPO_ROOT);
     const context = await chromium.launchPersistentContext(profile, {
       ...(browserChoice.executablePath ? { executablePath: browserChoice.executablePath } : { channel: browserChoice.channel }),
       headless: true,
