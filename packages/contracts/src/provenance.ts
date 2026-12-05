@@ -1,0 +1,130 @@
+/**
+ * Sakugra Zero-AI Provenance Receipt Codec (`provenance.ts`).
+ *
+ * Cryptographically pins every exported asset's SHA-256 digest, seed, Style Cartridge IDs,
+ * and deterministic kernel lineage (`ai_generated_pixels: 0`, `diffusion_weights: false`,
+ * `cloud_compute_usd: 0`) so creators and studios can prove 100% mathematical authorship.
+ */
+import { sha256Hex, utf8 } from './sha256.ts';
+import { SCHEMA_VERSION } from './schemas.ts';
+
+export interface ProvenanceAssetEntry {
+  readonly path: string;
+  readonly bytes: number;
+  readonly sha256: string;
+  readonly dimensions?: readonly [number, number] | null;
+  readonly format: 'png' | 'svg' | 'mp4' | 'glb' | 'json' | 'wav';
+}
+
+export interface SakugraProvenanceReceipt {
+  readonly receipt_version: '1.0.0';
+  readonly schema_version: string;
+  readonly engine: 'sakugra';
+  readonly tagline: 'What if instead of generating... you taught AI to draw?';
+  readonly bundle_id: string;
+  readonly seed: number;
+  readonly zero_ai_attestation: {
+    readonly ai_generated_pixels: 0;
+    readonly diffusion_weights_loaded: false;
+    readonly cloud_compute_usd: 0;
+    readonly deterministic_reproducible: true;
+  };
+  readonly style_cartridges: readonly string[];
+  readonly kernels: readonly string[];
+  readonly assets: readonly ProvenanceAssetEntry[];
+  /** Canonical SHA-256 over `(bundle_id, seed, style_cartridges, kernels, sorted assets)`. */
+  readonly tree_sha256: string;
+}
+
+export function computeProvenanceTreeHash(input: {
+  bundleId: string;
+  seed: number;
+  styleCartridges: readonly string[];
+  kernels: readonly string[];
+  assets: readonly ProvenanceAssetEntry[];
+}): string {
+  const canonicalAssets = [...input.assets]
+    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+    .map((a) => `${a.path}:${a.bytes}:${a.sha256}:${a.format}`);
+  const payload = JSON.stringify({
+    bundleId: input.bundleId,
+    seed: input.seed,
+    styleCartridges: [...input.styleCartridges],
+    kernels: [...input.kernels],
+    assets: canonicalAssets,
+  });
+  return sha256Hex(utf8(payload));
+}
+
+export function createProvenanceReceipt(input: {
+  bundleId: string;
+  seed: number;
+  styleCartridges: readonly string[];
+  kernels: readonly string[];
+  assets: readonly ProvenanceAssetEntry[];
+}): SakugraProvenanceReceipt {
+  const sortedAssets = [...input.assets].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  return {
+    receipt_version: '1.0.0',
+    schema_version: SCHEMA_VERSION,
+    engine: 'sakugra',
+    tagline: 'What if instead of generating... you taught AI to draw?',
+    bundle_id: input.bundleId,
+    seed: input.seed,
+    zero_ai_attestation: {
+      ai_generated_pixels: 0,
+      diffusion_weights_loaded: false,
+      cloud_compute_usd: 0,
+      deterministic_reproducible: true,
+    },
+    style_cartridges: [...input.styleCartridges],
+    kernels: [...input.kernels],
+    assets: sortedAssets,
+    tree_sha256: computeProvenanceTreeHash({
+      bundleId: input.bundleId,
+      seed: input.seed,
+      styleCartridges: input.styleCartridges,
+      kernels: input.kernels,
+      assets: sortedAssets,
+    }),
+  };
+}
+
+export function verifyProvenanceReceipt(
+  receipt: SakugraProvenanceReceipt,
+  fileBytesByPath?: Readonly<Record<string, Uint8Array>>,
+): string[] {
+  const errors: string[] = [];
+  if (receipt.engine !== 'sakugra') errors.push(`unexpected engine "${String(receipt.engine)}"`);
+  if (receipt.zero_ai_attestation.ai_generated_pixels !== 0) errors.push('ai_generated_pixels must be 0');
+  if (receipt.zero_ai_attestation.diffusion_weights_loaded !== false) errors.push('diffusion_weights_loaded must be false');
+
+  const expectedTree = computeProvenanceTreeHash({
+    bundleId: receipt.bundle_id,
+    seed: receipt.seed,
+    styleCartridges: receipt.style_cartridges,
+    kernels: receipt.kernels,
+    assets: receipt.assets,
+  });
+  if (receipt.tree_sha256 !== expectedTree) {
+    errors.push(`tree_sha256 mismatch: expected ${expectedTree}, got ${receipt.tree_sha256}`);
+  }
+
+  if (fileBytesByPath) {
+    for (const asset of receipt.assets) {
+      const bytes = fileBytesByPath[asset.path];
+      if (!bytes) {
+        errors.push(`missing asset bytes for ${asset.path}`);
+        continue;
+      }
+      if (bytes.byteLength !== asset.bytes) {
+        errors.push(`${asset.path}: byte length ${bytes.byteLength} !== receipt ${asset.bytes}`);
+      }
+      const actualSha = sha256Hex(bytes);
+      if (actualSha !== asset.sha256) {
+        errors.push(`${asset.path}: sha256 ${actualSha} !== receipt ${asset.sha256}`);
+      }
+    }
+  }
+  return errors;
+}

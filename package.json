@@ -1,0 +1,26 @@
+{
+  "name": "sakugra-mcp",
+  "version": "0.1.0",
+  "description": "Sakugra open core: deterministic zero-AI rig, cloth, mocap, pixel and cinema engines plus proof gates.",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.26.0",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "bin": {
+    "sakugra-mcp": "./tools/sakugra-gate/src/openCoreMcpCli.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "gate": "node tools/sakugra-gate/src/cli.ts",
+    "doctor": "node tools/sakugra-gate/src/doctorCli.ts",
+    "mcp": "node tools/sakugra-gate/src/openCoreMcpCli.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

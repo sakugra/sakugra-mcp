@@ -1,0 +1,185 @@
+/**
+ * Cross-platform Windows + Linux (CachyOS / Debian / Arch) host binary and tool-directory
+ * discovery. Node-only (`@sakugra/contracts/node-host`): NEVER imported by `@sakugra/contracts`
+ * root index so Web Worker and browser bundles remain 100% Node-free.
+ */
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { delimiter, dirname, join } from 'node:path';
+
+export const IS_WINDOWS = process.platform === 'win32';
+
+/** Find an executable along PATH (appending `.exe` on Windows when needed). */
+export function findInPath(bin: string): string | null {
+  const pathEnv = process.env.PATH ?? '';
+  const exts = IS_WINDOWS && !/\.[a-z0-9]+$/i.test(bin) ? ['.exe', '.cmd', ''] : [''];
+  for (const dir of pathEnv.split(delimiter)) {
+    if (!dir) continue;
+    // Skip Windows Store shim directory (`WindowsApps`), which triggers installer popups for `python`.
+    if (IS_WINDOWS && /microsoft[\\/]windowsapps/i.test(dir)) continue;
+    for (const ext of exts) {
+      const cand = join(dir, bin + ext);
+      if (existsSync(cand)) return cand;
+    }
+  }
+  return null;
+}
+
+function envVal(...keys: string[]): string | undefined {
+  for (const k of keys) {
+    const v = process.env[k];
+    if (v) return v;
+  }
+  return undefined;
+}
+
+/**
+ * Resolve the Godot 4.7.2 binary across Windows (`win64_console.exe`) and Linux
+ * (`~/projects/tools/godot/Godot_v4.7.2-stable_linux.x86_64`, `~/.local/bin/godot`, or PATH `godot`).
+ */
+export function resolveGodotPath(): string {
+  const override = envVal('SAKUGRA_GODOT', 'CF_GODOT');
+  if (override) return override;
+  const home = homedir();
+  const candidates = IS_WINDOWS
+    ? [
+        join(home, 'projects', 'tools', 'godot', 'Godot_v4.7.2-stable_win64_console.exe'),
+        join(process.env.USERPROFILE ?? home, 'projects', 'tools', 'godot', 'Godot_v4.7.2-stable_win64_console.exe'),
+      ]
+    : [
+        join(home, 'projects', 'tools', 'godot', 'Godot_v4.7.2-stable_linux.x86_64'),
+        join(home, '.local', 'bin', 'godot'),
+        '/usr/local/bin/godot',
+        '/usr/bin/godot',
+      ];
+  for (const c of candidates) if (existsSync(c)) return c;
+  return findInPath('godot') ?? candidates[0];
+}
+
+/**
+ * On Linux Wayland sessions with XWayland (`DISPLAY` present), Godot's `--position -4000,-4000`
+ * is ignored by native Wayland compositors (causing window pop during `--write-movie`) whereas
+ * `--display-driver x11` honors off-screen coordinates while still binding RADV discrete Vulkan!
+ */
+export function godotOffscreenDisplayArgs(): string[] {
+  if (IS_WINDOWS) return [];
+  const forced = envVal('SAKUGRA_DISPLAY_DRIVER', 'CF_DISPLAY_DRIVER');
+  if (forced) return ['--display-driver', forced];
+  if (process.env.WAYLAND_DISPLAY && process.env.DISPLAY) {
+    return ['--display-driver', 'x11'];
+  }
+  return [];
+}
+
+/** Resolve Linux VA-API render node (`/dev/dri/render-9070xt` or `/dev/dri/renderD128`) for hardware H.264 encode. */
+export function resolveVaapiDevice(): string | null {
+  if (IS_WINDOWS) return null;
+  const override = envVal('SAKUGRA_VAAPI_DEVICE', 'CF_VAAPI_DEVICE');
+  if (override) return existsSync(override) ? override : null;
+  for (const cand of ['/dev/dri/render-9070xt', '/dev/dri/renderD128']) {
+    if (existsSync(cand)) return cand;
+  }
+  return null;
+}
+
+/** Resolve `ffmpeg` across Windows and Linux (`SAKUGRA_FFMPEG` / `CF_FFMPEG` override supported). */
+export function resolveFfmpegPath(): string | null {
+  const override = envVal('SAKUGRA_FFMPEG', 'CF_FFMPEG');
+  if (override) return existsSync(override) ? override : null;
+  const fromPath = findInPath('ffmpeg');
+  if (fromPath) return fromPath;
+  if (!IS_WINDOWS && existsSync('/usr/bin/ffmpeg')) return '/usr/bin/ffmpeg';
+  return null;
+}
+
+export function hasFfmpeg(): boolean {
+  const ff = resolveFfmpegPath();
+  if (!ff) return false;
+  const r = spawnSync(ff, ['-version'], { stdio: 'ignore', timeout: 5000, windowsHide: true });
+  return r.status === 0;
+}
+
+export interface BrowserLaunchChoice {
+  channel?: string;
+  executablePath?: string;
+  extraArgs: string[];
+}
+
+const WIN_EDGE = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
+const WIN_CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+const LINUX_BROWSERS = [
+  '/usr/bin/chromium',
+  '/usr/bin/chromium-browser',
+  '/usr/bin/google-chrome-stable',
+  '/usr/bin/google-chrome',
+  '/usr/bin/brave',
+  '/usr/bin/brave-browser',
+  '/usr/bin/microsoft-edge-stable',
+  '/usr/bin/microsoft-edge',
+];
+
+/**
+ * Resolve a local Chromium-based browser without downloading anything:
+ *  - Respects `CF_BROWSER_EXECUTABLE` and `CF_BROWSER_CHANNEL`.
+ *  - Windows: installed Edge (`msedge`) or Chrome.
+ *  - Linux (CachyOS / Arch / Debian): `/usr/bin/chromium`, `google-chrome-stable`, `brave`, etc.
+ */
+export function resolveBrowserLaunch(): BrowserLaunchChoice | null {
+  const winFlags = IS_WINDOWS
+    ? ['--disable-features=MediaFoundationVideoCapture,MediaFoundationD3D11VideoCapture']
+    : [];
+  const browserExe = envVal('SAKUGRA_BROWSER_EXECUTABLE', 'CF_BROWSER_EXECUTABLE');
+  if (browserExe) {
+    return existsSync(browserExe)
+      ? { executablePath: browserExe, extraArgs: winFlags }
+      : null;
+  }
+  const browserChannel = envVal('SAKUGRA_BROWSER_CHANNEL', 'CF_BROWSER_CHANNEL');
+  if (browserChannel) {
+    return { channel: browserChannel, extraArgs: winFlags };
+  }
+  if (IS_WINDOWS) {
+    if (existsSync(WIN_EDGE)) return { channel: 'msedge', extraArgs: winFlags };
+    if (existsSync(WIN_CHROME)) return { executablePath: WIN_CHROME, extraArgs: winFlags };
+    return null;
+  }
+  for (const exe of LINUX_BROWSERS) {
+    if (existsSync(exe)) return { executablePath: exe, extraArgs: [] };
+  }
+  for (const bin of ['chromium', 'chromium-browser', 'google-chrome-stable', 'google-chrome', 'brave']) {
+    const found = findInPath(bin);
+    if (found) return { executablePath: found, extraArgs: [] };
+  }
+  return null;
+}
+
+export function hasLocalBrowser(): boolean {
+  return resolveBrowserLaunch() !== null;
+}
+
+/**
+ * Build a child-process environment that confines temp, AppData (Windows), and XDG cache/config/data
+ * (Linux) strictly inside `<repoRoot>/.tools/` so tests and gates never write outside the repo.
+ */
+export function isolatedToolEnv(repoRoot: string, subHome?: string): Record<string, string> {
+  const tools = join(repoRoot, '.tools');
+  const tmp = join(tools, 'tmp');
+  const localApp = subHome ? join(tools, subHome) : join(tools, 'localappdata');
+  const appData = subHome ? join(tools, subHome) : join(tools, 'appdata');
+  const xdgCache = subHome ? join(tools, subHome, 'cache') : join(tools, 'xdg-cache');
+  const xdgConfig = subHome ? join(tools, subHome, 'config') : join(tools, 'xdg-config');
+  const xdgData = subHome ? join(tools, subHome, 'data') : join(tools, 'xdg-data');
+  for (const d of [tmp, localApp, appData, xdgCache, xdgConfig, xdgData]) mkdirSync(d, { recursive: true });
+  return {
+    ...(process.env as Record<string, string>),
+    TEMP: tmp,
+    TMP: tmp,
+    TMPDIR: tmp,
+    LOCALAPPDATA: localApp,
+    APPDATA: appData,
+    XDG_CACHE_HOME: xdgCache,
+    XDG_CONFIG_HOME: xdgConfig,
+    XDG_DATA_HOME: xdgData,
+  };
+}

@@ -1,0 +1,15 @@
+{
+  "name": "@sakugra/mocap-bridge",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./node-ingest": "./src/videoIngestNode.ts"
+  },
+  "dependencies": {
+    "@sakugra/contracts": "workspace:*",
+    "@mediapipe/tasks-vision": "^1.2.3"
+  },
+  "license": "MIT"
+}

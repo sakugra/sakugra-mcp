@@ -1,0 +1,6 @@
+# Vendored MediaPipe binaries: never diffed, never line-ending converted.
+*.task binary
+*.wasm binary
+# Parser fixtures and vendored scripts are hashed byte for byte: keep their bytes as written.
+test/fixtures/** -text
+vendor/** -text

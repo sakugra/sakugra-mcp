@@ -1,0 +1,376 @@
+/**
+ * S4/B1: 3D G-buffer -> 25 Style Cartridge bridge (`cartridgeBridge.ts`).
+ *
+ * Feeds every texel of a rendered sheet cell (diffuse + optional camera-space normal map,
+ * emission and part ids) through `evalStyleCartridgePixel`, explains single texels, and
+ * composes the 5-column Sunshine Genga Zine proof poster with a provenance receipt.
+ * Pure TS, no Node imports: safe for browser workers. Only exact IEEE ops (+ - * / sqrt).
+ */
+import {
+  STYLE_CARTRIDGES,
+  STYLE_CARTRIDGE_BY_ID,
+  createProvenanceReceipt,
+  drawVectorTextRgba,
+  encodePng,
+  evalStyleCartridgePixel,
+  measureVectorTextWidth,
+  sha256Hex,
+  type CartridgeSurfaceSample,
+  type Image,
+  type ProvenanceAssetEntry,
+  type SakugraProvenanceReceipt,
+  type StyleCartridgeSpec,
+} from '@sakugra/contracts';
+
+export interface CartridgeGbuffer {
+  readonly width: number;
+  readonly height: number;
+  /** RGBA8; alpha > 0 is the subject silhouette. */
+  readonly diffuseRgba: Uint8Array;
+  /** Godot-convention camera-space normal map (R = +X right, G = +Y up, B toward viewer). */
+  readonly normalRgba?: Uint8Array;
+  readonly emissionRgba?: Uint8Array;
+  /** Semantic part id per texel (`0` = background). */
+  readonly partIds?: ArrayLike<number>;
+}
+
+export interface CartridgeApplyOptions {
+  /** Light direction (x right, y up, z toward viewer); normalised internally. */
+  readonly lightDir?: readonly [number, number, number];
+  /** Paint the cartridge's own ground instead of keeping the background transparent. */
+  readonly ground?: boolean;
+}
+
+const DEFAULT_LIGHT: readonly [number, number, number] = [-0.45, 0.6, 0.66];
+
+export function gbufferFromRenderedSheets(sheets: { diffuse: Image; normal?: Image; emission?: Image; partIds?: ArrayLike<number> }): CartridgeGbuffer {
+  const { width, height } = sheets.diffuse;
+  for (const [name, img] of [['normal', sheets.normal], ['emission', sheets.emission]] as const) {
+    if (img && (img.width !== width || img.height !== height)) throw new Error(`gbufferFromRenderedSheets: ${name} is ${img.width}x${img.height}, diffuse is ${width}x${height}`);
+  }
+  const gbuf: CartridgeGbuffer = { width, height, diffuseRgba: sheets.diffuse.rgba, normalRgba: sheets.normal?.rgba, emissionRgba: sheets.emission?.rgba, partIds: sheets.partIds };
+  checkGbuffer(gbuf);
+  return gbuf;
+}
+
+function checkGbuffer(g: CartridgeGbuffer): void {
+  const n = g.width * g.height;
+  if (!(g.width > 0 && g.height > 0) || g.diffuseRgba.length !== n * 4) throw new Error('CartridgeGbuffer: diffuseRgba size mismatch');
+  if (g.normalRgba && g.normalRgba.length !== n * 4) throw new Error('CartridgeGbuffer: normalRgba size mismatch');
+  if (g.emissionRgba && g.emissionRgba.length !== n * 4) throw new Error('CartridgeGbuffer: emissionRgba size mismatch');
+  if (g.partIds && g.partIds.length !== n) throw new Error('CartridgeGbuffer: partIds size mismatch');
+}
+
+function cartridgeOrThrow(id: string): StyleCartridgeSpec {
+  const c = STYLE_CARTRIDGE_BY_ID[id];
+  if (!c) throw new Error(`unknown style cartridge "${id}"`);
+  return c;
+}
+
+const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v);
+const luma601 = (r: number, g: number, b: number): number => (299 * r + 587 * g + 114 * b) / 255000;
+
+/** Two-pass (1, sqrt2) chamfer distance to the nearest `target` texel; off-image counts as `border`. */
+function chamfer(target: Uint8Array, w: number, h: number, borderIsTarget: boolean): Float64Array {
+  const BIG = 1e9;
+  const D = Math.SQRT2;
+  const d = new Float64Array(w * h);
+  for (let k = 0; k < d.length; k++) d[k] = target[k] ? 0 : BIG;
+  const edge = borderIsTarget ? 0 : BIG;
+  const at = (x: number, y: number): number => (x < 0 || y < 0 || x >= w || y >= h ? edge : d[y * w + x]);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const k = y * w + x;
+      if (d[k] === 0) continue;
+      d[k] = Math.min(d[k], at(x - 1, y) + 1, at(x - 1, y - 1) + D, at(x, y - 1) + 1, at(x + 1, y - 1) + D);
+    }
+  }
+  for (let y = h - 1; y >= 0; y--) {
+    for (let x = w - 1; x >= 0; x--) {
+      const k = y * w + x;
+      if (d[k] === 0) continue;
+      d[k] = Math.min(d[k], at(x + 1, y) + 1, at(x + 1, y + 1) + D, at(x, y + 1) + 1, at(x - 1, y + 1) + D);
+    }
+  }
+  return d;
+}
+
+interface SurfaceField {
+  w: number;
+  h: number;
+  sdf: Float64Array;
+  nx: Float64Array;
+  ny: Float64Array;
+  nz: Float64Array;
+  luma: Float64Array;
+  gx: Float64Array;
+  gy: Float64Array;
+  mag: Float64Array;
+  part: Int32Array;
+  construction: Float64Array;
+  spark: Float64Array;
+  rim: Float64Array;
+}
+
+/** Derive the full per-texel surface sample set once; shared by every cartridge. */
+function surfaceField(g: CartridgeGbuffer, lightDir: readonly [number, number, number]): SurfaceField {
+  checkGbuffer(g);
+  const w = g.width;
+  const h = g.height;
+  const n = w * h;
+  const inside = new Uint8Array(n);
+  const outside = new Uint8Array(n);
+  for (let k = 0; k < n; k++) {
+    if (g.diffuseRgba[k * 4 + 3] > 0) inside[k] = 1;
+    else outside[k] = 1;
+  }
+  const dToOut = chamfer(outside, w, h, true);
+  const dToIn = chamfer(inside, w, h, false);
+  const sdfPx = new Float64Array(n);
+  for (let k = 0; k < n; k++) sdfPx[k] = inside[k] ? 0.5 - dToOut[k] : dToIn[k] - 0.5;
+  const norm = 1 / Math.max(w, h);
+
+  const ll = Math.sqrt(lightDir[0] * lightDir[0] + lightDir[1] * lightDir[1] + lightDir[2] * lightDir[2]) || 1;
+  const lx = lightDir[0] / ll, ly = lightDir[1] / ll, lz = lightDir[2] / ll;
+  const pillowR = Math.max(2, Math.min(w, h) / 24);
+
+  const f: SurfaceField = {
+    w, h,
+    sdf: new Float64Array(n), nx: new Float64Array(n), ny: new Float64Array(n), nz: new Float64Array(n),
+    luma: new Float64Array(n), gx: new Float64Array(n), gy: new Float64Array(n), mag: new Float64Array(n),
+    part: new Int32Array(n), construction: new Float64Array(n), spark: new Float64Array(n), rim: new Float64Array(n),
+  };
+  let lo = Infinity;
+  let hi = -Infinity;
+  const sd = (x: number, y: number): number => sdfPx[(y < 0 ? 0 : y >= h ? h - 1 : y) * w + (x < 0 ? 0 : x >= w ? w - 1 : x)];
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const k = y * w + x;
+      f.sdf[k] = sdfPx[k] * norm;
+      const o = k * 4;
+      if (g.emissionRgba && g.emissionRgba[o + 3] > 0) f.spark[k] = luma601(g.emissionRgba[o], g.emissionRgba[o + 1], g.emissionRgba[o + 2]);
+      if (!inside[k]) {
+        f.nz[k] = 1;
+        f.construction[k] = x % 16 === 0 || y % 16 === 0 ? 0.6 : 0;
+        continue;
+      }
+      let nx = 0, ny = 0, nz = 1;
+      if (g.normalRgba && g.normalRgba[o + 3] > 0) {
+        nx = g.normalRgba[o] / 127.5 - 1;
+        ny = g.normalRgba[o + 1] / 127.5 - 1;
+        nz = g.normalRgba[o + 2] / 127.5 - 1;
+      } else {
+        // Pillow normal from the silhouette SDF: tilt outward near the contour (image y is down).
+        const ux = (sd(x + 1, y) - sd(x - 1, y)) * 0.5;
+        const uy = (sd(x, y + 1) - sd(x, y - 1)) * 0.5;
+        const ul = Math.sqrt(ux * ux + uy * uy);
+        const t = clamp01(1 + sdfPx[k] / pillowR);
+        if (ul > 1e-9) {
+          nx = (ux / ul) * t;
+          ny = (-uy / ul) * t;
+        }
+        nz = Math.sqrt(Math.max(0, 1 - nx * nx - ny * ny));
+      }
+      const nl = Math.sqrt(nx * nx + ny * ny + nz * nz);
+      if (nl > 1e-9) {
+        nx /= nl; ny /= nl; nz /= nl;
+      } else {
+        nx = 0; ny = 0; nz = 1;
+      }
+      f.nx[k] = nx;
+      f.ny[k] = ny;
+      f.nz[k] = nz;
+      const lambert = Math.max(0, nx * lx + ny * ly + nz * lz);
+      const l = 0.6 * luma601(g.diffuseRgba[o], g.diffuseRgba[o + 1], g.diffuseRgba[o + 2]) + 0.4 * lambert;
+      f.luma[k] = l;
+      if (l < lo) lo = l;
+      if (l > hi) hi = l;
+      f.part[k] = g.partIds ? g.partIds[k] : 1;
+      const fres = 1 - nz;
+      f.rim[k] = Math.max(clamp01(1 - (dToOut[k] - 1) / 2), fres * fres);
+    }
+  }
+  // Auto-level the subject's tone so every cartridge sees the full [0..1] range.
+  if (hi - lo > 0.05) for (let k = 0; k < n; k++) if (inside[k]) f.luma[k] = (f.luma[k] - lo) / (hi - lo);
+  // 3x3 Sobel on the luma field (background = 0, so the silhouette is a strong edge).
+  const L = (x: number, y: number): number => f.luma[(y < 0 ? 0 : y >= h ? h - 1 : y) * w + (x < 0 ? 0 : x >= w ? w - 1 : x)];
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const k = y * w + x;
+      const gx = L(x + 1, y - 1) + 2 * L(x + 1, y) + L(x + 1, y + 1) - L(x - 1, y - 1) - 2 * L(x - 1, y) - L(x - 1, y + 1);
+      const gy = L(x - 1, y + 1) + 2 * L(x, y + 1) + L(x + 1, y + 1) - L(x - 1, y - 1) - 2 * L(x, y - 1) - L(x + 1, y - 1);
+      f.gx[k] = gx / 4;
+      f.gy[k] = gy / 4;
+      f.mag[k] = clamp01(Math.sqrt(gx * gx + gy * gy) / 4);
+    }
+  }
+  return f;
+}
+
+function sampleAt(f: SurfaceField, x: number, y: number): CartridgeSurfaceSample {
+  const k = y * f.w + x;
+  return {
+    x, y, width: f.w, height: f.h,
+    sdf: f.sdf[k], nx: f.nx[k], ny: f.ny[k], nz: f.nz[k], luma: f.luma[k],
+    edgeGx: f.gx[k], edgeGy: f.gy[k], edgeMag: f.mag[k], partId: f.part[k],
+    constructionMask: f.construction[k], sparkMask: f.spark[k], rimMask: f.rim[k],
+  };
+}
+
+function shadeTexel(c: StyleCartridgeSpec, s: CartridgeSurfaceSample, ground: boolean): [number, number, number, number] {
+  if (!ground && s.sdf > 0) return [0, 0, 0, 0];
+  return evalStyleCartridgePixel(c, s);
+}
+
+function shadeField(c: StyleCartridgeSpec, f: SurfaceField, ground: boolean): Image {
+  const rgba = new Uint8Array(f.w * f.h * 4);
+  for (let y = 0; y < f.h; y++) {
+    for (let x = 0; x < f.w; x++) rgba.set(shadeTexel(c, sampleAt(f, x, y), ground), (y * f.w + x) * 4);
+  }
+  return { width: f.w, height: f.h, rgba };
+}
+
+export function applyStyleCartridgeToGbuffer(cartridgeId: string, gbuf: CartridgeGbuffer, opts: CartridgeApplyOptions = {}): Image {
+  const c = cartridgeOrThrow(cartridgeId);
+  return shadeField(c, surfaceField(gbuf, opts.lightDir ?? DEFAULT_LIGHT), opts.ground ?? false);
+}
+
+export interface CartridgeTexelExplanation {
+  readonly cartridge: Pick<StyleCartridgeSpec, 'index' | 'id' | 'title' | 'shortCode' | 'group' | 'tier' | 'kernel'>;
+  readonly x: number;
+  readonly y: number;
+  readonly inside: boolean;
+  readonly sample: {
+    readonly sdf: number;
+    readonly nx: number;
+    readonly ny: number;
+    readonly nz: number;
+    readonly luma: number;
+    readonly edgeGx: number;
+    readonly edgeGy: number;
+    readonly edgeMag: number;
+    readonly partId: number;
+    readonly rimMask: number;
+    readonly sparkMask: number;
+    readonly constructionMask: number;
+  };
+  readonly outputRgba: readonly [number, number, number, number];
+  readonly hex: string;
+  readonly summary: string;
+}
+
+export function explainCartridgeTexel(cartridgeId: string, gbuf: CartridgeGbuffer, x: number, y: number, opts: CartridgeApplyOptions = {}): CartridgeTexelExplanation {
+  const c = cartridgeOrThrow(cartridgeId);
+  if (!(Number.isInteger(x) && Number.isInteger(y) && x >= 0 && y >= 0 && x < gbuf.width && y < gbuf.height)) throw new Error(`explainCartridgeTexel: (${x}, ${y}) is outside ${gbuf.width}x${gbuf.height}`);
+  const s = sampleAt(surfaceField(gbuf, opts.lightDir ?? DEFAULT_LIGHT), x, y);
+  const out = shadeTexel(c, s, opts.ground ?? false);
+  const hex = '#' + out.slice(0, 3).map((v) => v.toString(16).padStart(2, '0')).join('');
+  const inside = s.sdf <= 0;
+  const r3 = (v: number): number => Math.round(v * 1000) / 1000;
+  const where = inside
+    ? `inside the subject (part ${s.partId}, ${r3(-s.sdf * Math.max(gbuf.width, gbuf.height))} px from the contour)`
+    : `in the background (${r3(s.sdf * Math.max(gbuf.width, gbuf.height))} px outside the contour)`;
+  const summary =
+    `${c.shortCode} [${c.kernel}] texel (${x}, ${y}) is ${where}; ` +
+    `luma ${r3(s.luma)}, edge ${r3(s.edgeMag)}, rim ${r3(s.rimMask)}, normal (${r3(s.nx)}, ${r3(s.ny)}, ${r3(s.nz)}) -> ` +
+    (out[3] === 0 ? 'transparent (background kept clear).' : `${hex}.`);
+  return {
+    cartridge: { index: c.index, id: c.id, title: c.title, shortCode: c.shortCode, group: c.group, tier: c.tier, kernel: c.kernel },
+    x, y, inside,
+    sample: {
+      sdf: s.sdf, nx: s.nx, ny: s.ny, nz: s.nz, luma: s.luma, edgeGx: s.edgeGx, edgeGy: s.edgeGy, edgeMag: s.edgeMag,
+      partId: s.partId, rimMask: s.rimMask, sparkMask: s.sparkMask, constructionMask: s.constructionMask,
+    },
+    outputRgba: out,
+    hex,
+    summary,
+  };
+}
+
+// ----------------------------------------------------------------- 5 x ceil(N/5) proof matrix poster
+
+const ZINE_YELLOW: readonly [number, number, number] = [0xff, 0xe8, 0x45];
+const ZINE_PAPER: readonly [number, number, number] = [0xff, 0xf9, 0xed];
+const ZINE_SUMI: readonly [number, number, number] = [0x26, 0x17, 0x0a];
+
+function fillRect(rgba: Uint8Array, W: number, x0: number, y0: number, w: number, h: number, c: readonly [number, number, number]): void {
+  for (let y = y0; y < y0 + h; y++) {
+    for (let x = x0; x < x0 + w; x++) {
+      const o = (y * W + x) * 4;
+      rgba[o] = c[0];
+      rgba[o + 1] = c[1];
+      rgba[o + 2] = c[2];
+      rgba[o + 3] = 255;
+    }
+  }
+}
+
+function fitCap(text: string, maxW: number, cap: number): number {
+  const w = measureVectorTextWidth(text, { capHeightPx: cap });
+  return w <= maxW ? cap : Math.max(4, Math.floor((cap * maxW) / w));
+}
+
+export function render20StyleProofMatrixPng(
+  gbuf: CartridgeGbuffer,
+  opts: { title?: string; scale?: number } = {},
+): { png: Uint8Array; width: number; height: number; receipt: SakugraProvenanceReceipt; perStyleSha256: Record<string, string> } {
+  const field = surfaceField(gbuf, DEFAULT_LIGHT);
+  const scale = Math.max(1, Math.floor(opts.scale ?? Math.round(192 / Math.max(gbuf.width, gbuf.height))));
+  const title = opts.title ?? `SAKUGRA ${STYLE_CARTRIDGES.length}-STYLE PROOF MATRIX`;
+  const COLS = 5;
+  const ROWS = Math.ceil(STYLE_CARTRIDGES.length / COLS);
+  const margin = 24, gap = 14, pad = 8, border = 3, labelH = 34, headerH = 64, footerH = 30;
+  const tileW = gbuf.width * scale;
+  const tileH = gbuf.height * scale;
+  const cardW = tileW + 2 * pad;
+  const cardH = tileH + 2 * pad + labelH;
+  const width = 2 * margin + COLS * cardW + (COLS - 1) * gap;
+  const height = headerH + ROWS * cardH + (ROWS - 1) * gap + footerH + margin;
+  const rgba = new Uint8Array(width * height * 4);
+  fillRect(rgba, width, 0, 0, width, height, ZINE_YELLOW);
+  const titleCap = fitCap(title, width - 2 * margin, 26);
+  drawVectorTextRgba(rgba, width, height, margin, (headerH - titleCap) >> 1, title, ZINE_SUMI, { capHeightPx: titleCap });
+
+  const perStyleSha256: Record<string, string> = {};
+  const assets: ProvenanceAssetEntry[] = [];
+  STYLE_CARTRIDGES.forEach((c, i) => {
+    const tile = shadeField(c, field, true);
+    const tilePng = encodePng(tile.width, tile.height, tile.rgba);
+    const sha = sha256Hex(tilePng);
+    perStyleSha256[c.id] = sha;
+    assets.push({ path: `styles/${c.id}.png`, bytes: tilePng.length, sha256: sha, dimensions: [tile.width, tile.height], format: 'png' });
+
+    const cx = margin + (i % COLS) * (cardW + gap);
+    const cy = headerH + Math.floor(i / COLS) * (cardH + gap);
+    fillRect(rgba, width, cx - border, cy - border, cardW + 2 * border, cardH + 2 * border, ZINE_SUMI);
+    fillRect(rgba, width, cx, cy, cardW, cardH, ZINE_PAPER);
+    for (let y = 0; y < tileH; y++) {
+      const sy = Math.floor(y / scale);
+      for (let x = 0; x < tileW; x++) {
+        const s = (sy * tile.width + Math.floor(x / scale)) * 4;
+        rgba.set(tile.rgba.subarray(s, s + 4), ((cy + pad + y) * width + cx + pad + x) * 4);
+      }
+    }
+    const codeCap = fitCap(c.shortCode, tileW, 10);
+    drawVectorTextRgba(rgba, width, height, cx + pad, cy + pad + tileH + 6, c.shortCode, ZINE_SUMI, { capHeightPx: codeCap });
+    const nameCap = fitCap(c.title, tileW, 7);
+    drawVectorTextRgba(rgba, width, height, cx + pad, cy + pad + tileH + 22, c.title, ZINE_SUMI, { capHeightPx: nameCap, weightFrac: 0.13 });
+  });
+  const foot = `ZERO-AI // SAME 3D G-BUFFER // ${STYLE_CARTRIDGES.length} DETERMINISTIC CARTRIDGES`;
+  const footCap = fitCap(foot, width - 2 * margin, 11);
+  drawVectorTextRgba(rgba, width, height, margin, height - margin - footCap - 4, foot, ZINE_SUMI, { capHeightPx: footCap });
+
+  const png = encodePng(width, height, rgba);
+  assets.push({ path: 'proof_matrix.png', bytes: png.length, sha256: sha256Hex(png), dimensions: [width, height], format: 'png' });
+  const receipt = createProvenanceReceipt({
+    bundleId: 'sakugra_20style_proof_matrix',
+    seed: 0,
+    styleCartridges: STYLE_CARTRIDGES.map((c) => c.id),
+    kernels: [...new Set(STYLE_CARTRIDGES.map((c) => c.kernel))],
+    assets,
+  });
+  return { png, width, height, receipt, perStyleSha256 };
+}
+
+/** Count-neutral name for the proof poster (5 columns x ceil(N / 5) rows). */
+export const renderStyleProofMatrixPng = render20StyleProofMatrixPng;

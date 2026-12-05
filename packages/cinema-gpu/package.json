@@ -1,0 +1,15 @@
+{
+  "name": "@sakugra/cinema-gpu",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./node": "./src/moviePipe.ts"
+  },
+  "dependencies": {
+    "@sakugra/contracts": "workspace:*",
+    "@sakugra/mocap-bridge": "workspace:*"
+  },
+  "license": "MIT"
+}

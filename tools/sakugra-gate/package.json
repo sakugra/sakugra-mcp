@@ -1,0 +1,20 @@
+{
+  "name": "@sakugra/gate",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@sakugra/cloth-sim": "workspace:*",
+    "@sakugra/contracts": "workspace:*",
+    "@sakugra/mocap-bridge": "workspace:*",
+    "@sakugra/pixel-renderer": "workspace:*",
+    "@sakugra/rig-core": "workspace:*"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.65.2"
+  },
+  "license": "MIT"
+}
