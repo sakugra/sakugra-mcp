@@ -38,7 +38,7 @@ import {
   type HashRun,
   type StripcheckLine,
 } from './gates.ts';
-import { runStripcheckPureTs } from './stripcheck.ts';
+import { applyStripMotion, runStripcheckPureTs } from './stripcheck.ts';
 
 export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 
@@ -190,6 +190,14 @@ export interface RunOptions {
   /** Skip the two Node re-runs (unit tests only; the gate then cannot pass). */
   hashRuns?: HashRun[];
   writeReport?: boolean;
+  /** Gate 1 also fails a row strip whose frames are all byte-identical (`--require-motion`). */
+  requireMotion?: boolean;
+}
+
+/** CLI argument split: `--flags` and the export roots. */
+export function parseGateArgs(args: readonly string[]): { roots: string[]; flags: Set<string>; requireMotion: boolean } {
+  const flags = new Set(args.filter((a) => a.startsWith('--')));
+  return { roots: args.filter((a) => !a.startsWith('--')), flags, requireMotion: flags.has('--require-motion') };
 }
 
 export function paletteFilePath(id: string): string {
@@ -214,7 +222,7 @@ export async function runGates(dir: string, opts: RunOptions = {}): Promise<Gate
       opts.godot ?? runGodot({ exports: [target] }),
     ]);
     gates = [
-      gate1Stripcheck(d, strips, paletteSha),
+      gate1Stripcheck(d, opts.requireMotion ? applyStripMotion(d, strips) : strips, paletteSha),
       gate2Determinism(d, hashRuns),
       gate3OrphansClearance(d),
       gate4LimbWidthSeams(d),

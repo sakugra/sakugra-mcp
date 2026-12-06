@@ -143,6 +143,18 @@ export function checkStripMotion(frames: readonly Image[]): string[] {
   return [`all ${frames.length} frames are identical (frozen animation)`];
 }
 
+/** `--require-motion`: fold a frozen-strip finding into each Gate 1 line (same lines, so the strip count still matches). */
+export function applyStripMotion(d: ExportData, lines: StripcheckLine[] | { error: string }): StripcheckLine[] | { error: string } {
+  if ('error' in lines) return lines;
+  const [W, H] = d.manifest.cell;
+  return lines.map((l) => {
+    const im = l.sheet === 'emission' ? d.emission : d.diffuse;
+    if (!im) return l;
+    const probs = checkStripMotion(extractStripFrames(sliceRow(im, H, l.row), W, H, d.manifest.columns));
+    return probs.length ? { ...l, pass: false, detail: [l.detail, ...probs].filter(Boolean).join('; ') } : l;
+  });
+}
+
 function drawLabel3x5(
   rgba: Uint8Array,
   canvasW: number,

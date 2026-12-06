@@ -1,9 +1,24 @@
 /**
- * 48 kHz Multi-Bus Cinema Foley Mixer, Sidechain Ducker & `-14.0 LUFS` (`-1.0 dBTP`) Master (`cinemaMixer.ts`).
+ * Multi-Bus Cinema Foley Mixer, Sidechain Ducker & `-14.0 LUFS` / `-1.0 dBTP` Master (`cinemaMixer.ts`).
+ *
+ * Browser-safe and deterministic (detMath only): ITU-R BS.1770-4 K-weighted gated loudness, a 4x oversampled
+ * polyphase true-peak meter, and a 4x oversampled look-ahead true-peak limiter.
  */
-import { clamp, cos, sin, type AcousticSpace, type CinemaSceneDoc, type FoleyCueSpec } from '@sakugra/contracts';
+import {
+  PI,
+  clamp,
+  cos,
+  exp,
+  log,
+  pow,
+  sin,
+  tan,
+  type AcousticSpace,
+  type FoleyCueSpec,
+  type TimeWarpPoint,
+} from '@sakugra/contracts';
 import { applyStereoSpaceReverb } from './convolutionReverb.ts';
-import { FOLEY_SAMPLE_RATE, synthesizeFoleyCueMono } from './foleyBank.ts';
+import { FOLEY_SAMPLE_RATE, synthesizeFoleyCueWithBank, type FoleyStemBank } from './foleySynth.ts';
 
 export interface MasteredCinemaAudio {
   sampleRate: number;
@@ -17,75 +32,245 @@ export interface MasteredCinemaAudio {
   reversedCues: number;
 }
 
-/** K-weighted BS.1770-style integrated loudness estimator (LUFS) for stereo `48 kHz` signals. */
-export function measureIntegratedLufs(left: Float32Array, right: Float32Array, sampleRate = FOLEY_SAMPLE_RATE): number {
-  const n = Math.min(left.length, right.length);
-  if (n === 0) return -70;
+const LN10 = 2.302585092994046;
+const log10 = (x: number): number => log(x) / LN10;
+const dbToLin = (db: number): number => pow(10, db / 20);
+const round2 = (x: number): number => Math.round(x * 100) / 100;
 
-  // Stage 1 high-shelf (+4 dB above 1.5 kHz) + Stage 2 RLB high-pass (~38 Hz) approximation
-  const hpAlpha = Math.exp((-2 * Math.PI * 38) / sampleRate);
-  let prevXL = 0, prevYL = 0, prevXR = 0, prevYR = 0;
-  let hsL = 0, hsR = 0;
+/** `[b0, b1, b2, a1, a2]` with `a0 = 1`. */
+type Biquad = readonly [number, number, number, number, number];
 
-  const blockSize = Math.max(1, Math.floor(sampleRate * 0.4));
-  const hop = Math.max(1, Math.floor(sampleRate * 0.1));
-  const kwSqL = new Float64Array(n);
-  const kwSqR = new Float64Array(n);
-
-  for (let i = 0; i < n; i++) {
-    const xL = left[i];
-    const xR = right[i];
-    const yL = hpAlpha * (prevYL + xL - prevXL);
-    const yR = hpAlpha * (prevYR + xR - prevXR);
-    prevXL = xL; prevYL = yL;
-    prevXR = xR; prevYR = yR;
-
-    hsL += (yL - hsL) * 0.22;
-    hsR += (yR - hsR) * 0.22;
-    const kL = yL + (yL - hsL) * 0.58;
-    const kR = yR + (yR - hsR) * 0.58;
-    kwSqL[i] = kL * kL;
-    kwSqR[i] = kR * kR;
+/** BS.1770-4 K-weighting: stage 1 pre-filter (high shelf) + stage 2 RLB high-pass. */
+function kWeightingBiquads(sr: number): readonly [Biquad, Biquad] {
+  if (sr === 48000) {
+    return [
+      [1.53512485958697, -2.69169618940638, 1.19839281085285, -1.69065929318241, 0.73248077421585],
+      [1.0, -2.0, 1.0, -1.99004745483398, 0.99007225036621],
+    ];
   }
-
-  const blockEnergies: number[] = [];
-  for (let start = 0; start + blockSize <= n; start += hop) {
-    let sum = 0;
-    for (let i = start; i < start + blockSize; i++) sum += kwSqL[i] + kwSqR[i];
-    const meanSq = sum / blockSize;
-    const lufs = -0.691 + 10 * Math.log10(Math.max(1e-12, meanSq));
-    if (lufs > -70) blockEnergies.push(meanSq);
-  }
-  if (blockEnergies.length === 0) {
-    let sum = 0;
-    for (let i = 0; i < n; i++) sum += kwSqL[i] + kwSqR[i];
-    return Math.round((-0.691 + 10 * Math.log10(Math.max(1e-12, sum / n))) * 100) / 100;
-  }
-
-  const unGatedMean = blockEnergies.reduce((a, b) => a + b, 0) / blockEnergies.length;
-  const relGateLinear = unGatedMean * 0.1; // -10 LU relative gate per BS.1770
-  const gated = blockEnergies.filter((e) => e >= relGateLinear);
-  const finalMean = (gated.length > 0 ? gated : blockEnergies).reduce((a, b) => a + b, 0) / Math.max(1, gated.length || blockEnergies.length);
-  return Math.round((-0.691 + 10 * Math.log10(Math.max(1e-12, finalMean))) * 100) / 100;
+  // Other rates: bilinear transform (pre-warped) of the analog prototypes that reproduce the 48 kHz table.
+  let K = tan((PI * 1681.974450955533) / sr);
+  const Q1 = 0.7071752369554196;
+  const Vh = pow(10, 3.999843853973347 / 20);
+  const Vb = pow(Vh, 0.4996667741545416);
+  let a0 = 1 + K / Q1 + K * K;
+  const pre: Biquad = [(Vh + (Vb * K) / Q1 + K * K) / a0, (2 * (K * K - Vh)) / a0, (Vh - (Vb * K) / Q1 + K * K) / a0, (2 * (K * K - 1)) / a0, (1 - K / Q1 + K * K) / a0];
+  K = tan((PI * 38.13547087602444) / sr);
+  const Q2 = 0.5003270373238773;
+  a0 = 1 + K / Q2 + K * K;
+  const rlb: Biquad = [1, -2, 1, (2 * (K * K - 1)) / a0, (1 - K / Q2 + K * K) / a0];
+  return [pre, rlb];
 }
 
-export function measureTruePeakDbTp(left: Float32Array, right: Float32Array): number {
-  let peak = 1e-9;
-  const n = Math.min(left.length, right.length);
+/** Adds the K-weighted squared samples of `x[0..n)` into 100 ms segment buckets `segE`. */
+function addKWeightedSegmentEnergy(x: Float32Array, n: number, sr: number, seg: number, segE: Float64Array): void {
+  const [p, r] = kWeightingBiquads(sr);
+  let s1 = 0, s2 = 0, t1 = 0, t2 = 0;
   for (let i = 0; i < n; i++) {
-    const aL = Math.abs(left[i]);
-    const aR = Math.abs(right[i]);
-    if (aL > peak) peak = aL;
-    if (aR > peak) peak = aR;
-    if (i + 1 < n) {
-      // 2x midpoint inter-sample peak check
-      const midL = Math.abs((left[i] + left[i + 1]) * 0.5);
-      const midR = Math.abs((right[i] + right[i + 1]) * 0.5);
-      if (midL > peak) peak = midL;
-      if (midR > peak) peak = midR;
+    const v = x[i];
+    const y1 = p[0] * v + s1;
+    s1 = p[1] * v - p[3] * y1 + s2;
+    s2 = p[2] * v - p[4] * y1;
+    const y2 = r[0] * y1 + t1;
+    t1 = r[1] * y1 - r[3] * y2 + t2;
+    t2 = r[2] * y1 - r[4] * y2;
+    const k = Math.floor(i / seg);
+    if (k < segE.length) segE[k] += y2 * y2;
+  }
+}
+
+/**
+ * ITU-R BS.1770-4 integrated loudness (LUFS) of a stereo signal: K-weighting, 400 ms blocks with 75 % overlap,
+ * -70 LUFS absolute gate, -10 LU relative gate. Returns -70 when no block passes the absolute gate.
+ */
+export function measureIntegratedLufs(left: Float32Array, right: Float32Array, sampleRate = FOLEY_SAMPLE_RATE): number {
+  const n = Math.min(left.length, right.length);
+  const seg = Math.max(1, Math.round(sampleRate * 0.1));
+  const segE = new Float64Array(Math.floor(n / seg));
+  addKWeightedSegmentEnergy(left, n, sampleRate, seg, segE);
+  addKWeightedSegmentEnergy(right, n, sampleRate, seg, segE);
+  const blocks: number[] = [];
+  for (let s = 0; s + 4 <= segE.length; s++) {
+    const z = (segE[s] + segE[s + 1] + segE[s + 2] + segE[s + 3]) / (4 * seg);
+    if (z > 0 && -0.691 + 10 * log10(z) > -70) blocks.push(z);
+  }
+  if (blocks.length === 0) return -70;
+  const mean = (a: number[]): number => a.reduce((acc, v) => acc + v, 0) / a.length;
+  const relGate = mean(blocks) * 0.1; // -10 LU
+  return round2(-0.691 + 10 * log10(mean(blocks.filter((z) => z > relGate))));
+}
+
+function besselI0(x: number): number {
+  let sum = 1;
+  let term = 1;
+  for (let k = 1; k < 40; k++) {
+    const q = x / (2 * k);
+    term *= q * q;
+    sum += term;
+  }
+  return sum;
+}
+
+// 4x polyphase FIR interpolator (BS.1770-4 Annex 2 structure), 2 * TP_TAPS taps per phase, phases at n + 1/4,
+// 1/2, 3/4 (phase 0 = the sample itself). Kaiser beta 9 windowed sinc. Cutoff is 1.0, not libswresample's 0.97:
+// at 0.97 the limiter missed near-Nyquist transient energy and real foley mixes metered -1.05 here but -0.8 dBTP
+// in ffmpeg ebur128 (wave-1 bench); at 1.0 ffmpeg reads -1.1. Annex 2's example coefficients sit on a 1/8-offset
+// grid that under-reads an fs/4 45deg peak by 0.17 dB.
+const TP_TAPS = 16;
+const TP_CUTOFF = 1.0;
+const TP_PHASES: readonly Float64Array[] = [1, 2, 3].map((p) => {
+  const h = Float64Array.from({ length: 2 * TP_TAPS }, (_, j) => {
+    const x = j - TP_TAPS + 1 - p / 4;
+    const w = x / TP_TAPS;
+    return (sin(PI * x * TP_CUTOFF) / (PI * x * TP_CUTOFF)) * besselI0(9 * Math.sqrt(Math.max(0, 1 - w * w)));
+  });
+  const sum = h.reduce((a, v) => a + v, 0);
+  return h.map((v) => v / sum);
+});
+
+/**
+ * Per-sample max of `|x|` over every channel at the sample and its three 4x interpolated neighbours after it.
+ * Past either end the signal is mirrored about the end sample, as libswresample pads, so a file that starts or
+ * stops hard meters the same here and in ffmpeg.
+ */
+function interSamplePeaks(chs: readonly Float32Array[], n: number): Float32Array {
+  const pk = new Float32Array(n);
+  const mirror = (m: number): number => (m < 0 ? Math.min(n - 1, -m) : m >= n ? Math.max(0, 2 * (n - 1) - m) : m);
+  for (const x of chs) {
+    for (let i = 0; i < n; i++) {
+      let m = Math.abs(x[i]);
+      const base = i - TP_TAPS + 1;
+      const interior = base >= 0 && base + 2 * TP_TAPS <= n;
+      for (const h of TP_PHASES) {
+        let v = 0;
+        if (interior) for (let j = 0; j < 2 * TP_TAPS; j++) v += x[base + j] * h[j];
+        else for (let j = 0; j < 2 * TP_TAPS; j++) v += x[mirror(base + j)] * h[j];
+        if (v > m) m = v;
+        else if (-v > m) m = -v;
+      }
+      if (m > pk[i]) pk[i] = m;
     }
   }
-  return Math.round(20 * Math.log10(peak) * 100) / 100;
+  return pk;
+}
+
+/** 4x oversampled true peak (dBTP) of a stereo signal. */
+export function measureTruePeakDbTp(left: Float32Array, right: Float32Array): number {
+  const pk = interSamplePeaks([left, right], Math.min(left.length, right.length));
+  let peak = 1e-9;
+  for (let i = 0; i < pk.length; i++) if (pk[i] > peak) peak = pk[i];
+  return round2(20 * log10(peak));
+}
+
+/** min of `a` over `[o - back, o + fwd]` for every `o` (monotone deque). */
+function slidingMin(a: Float32Array, back: number, fwd: number): Float32Array {
+  const n = a.length;
+  const out = new Float32Array(n);
+  const dq = new Int32Array(n);
+  let h = 0, t = 0;
+  for (let i = 0; i < n + fwd; i++) {
+    if (i < n) {
+      while (t > h && a[dq[t - 1]] >= a[i]) t--;
+      dq[t++] = i;
+    }
+    const o = i - fwd;
+    if (o < 0) continue;
+    while (dq[h] < o - back) h++;
+    out[o] = a[dq[h]];
+  }
+  return out;
+}
+
+/** Internal target below the ceiling, covering meter-to-meter interpolation differences. */
+const TP_MARGIN_DB = 0.05;
+
+/**
+ * 4x oversampled look-ahead true-peak limiter: delivered true peak (this module's meter) <= `ceilingDbTp`
+ * minus a 0.05 dB margin (`-1.05 dBTP` at the default `-1.0`). Gain needed by each inter-sample peak is held
+ * 40 ms over the interpolator's support and smoothed over a 1.5 ms look-ahead.
+ */
+export function truePeakLimit(
+  left: Float32Array,
+  right: Float32Array,
+  ceilingDbTp = -1.0,
+  sampleRate = FOLEY_SAMPLE_RATE,
+): { left: Float32Array; right: Float32Array } {
+  const n = Math.min(left.length, right.length);
+  const c = dbToLin(ceilingDbTp - TP_MARGIN_DB);
+  const la = Math.max(1, Math.round(0.0015 * sampleRate));
+  const hold = Math.max(TP_TAPS + la, Math.round(0.04 * sampleRate));
+  let L = left.slice(0, n);
+  let R = right.slice(0, n);
+  // Gain varies across the FIR support, so re-check; a few passes converge.
+  for (let pass = 0; pass < 4; pass++) {
+    const pk = interSamplePeaks([L, R], n);
+    const need = new Float32Array(n).fill(1);
+    let over = false;
+    for (let i = 0; i < n; i++) {
+      if (pk[i] > c) {
+        need[i] = c / pk[i];
+        over = true;
+      }
+    }
+    if (!over) return { left: L, right: R };
+    // Every sample in peak i's FIR support gets gain <= need[i]: min over [o - hold, o + la + TAPS], then a
+    // moving average over [o - la, o + la] (an average of values that are all <= need[i]).
+    const g1 = slidingMin(need, hold, la + TP_TAPS);
+    const prefix = new Float64Array(n + 1);
+    for (let i = 0; i < n; i++) prefix[i + 1] = prefix[i] + g1[i];
+    const nextL = new Float32Array(n);
+    const nextR = new Float32Array(n);
+    for (let o = 0; o < n; o++) {
+      const a = Math.max(0, o - la);
+      const b = Math.min(n, o + la + 1);
+      const g = (prefix[b] - prefix[a]) / (b - a);
+      nextL[o] = L[o] * g;
+      nextR[o] = R[o] * g;
+    }
+    L = nextL;
+    R = nextR;
+  }
+  // Guarantee: whatever the passes left over gets a final static trim.
+  let peak = 0;
+  const pk = interSamplePeaks([L, R], n);
+  for (let i = 0; i < n; i++) if (pk[i] > peak) peak = pk[i];
+  if (peak > c) {
+    const g = c / peak;
+    L = L.map((v) => v * g);
+    R = R.map((v) => v * g);
+  }
+  return { left: L, right: R };
+}
+
+/** Gain to `targetLufs` through the true-peak limiter, re-solving the gain until loudness lands within 0.02 LU. */
+function normalizeAndLimit(
+  mixL: Float32Array,
+  mixR: Float32Array,
+  sr: number,
+  targetLufs: number,
+  ceilingDbTp: number,
+): { left: Float32Array; right: Float32Array } {
+  const raw = measureIntegratedLufs(mixL, mixR, sr);
+  if (raw <= -70) return truePeakLimit(mixL, mixR, ceilingDbTp, sr);
+  let gainDb = clamp(targetLufs - raw, -40, 40);
+  let prevGain = 0;
+  let prevLufs = raw;
+  let out = { left: mixL, right: mixR };
+  for (let it = 0; it < 12; it++) {
+    const g = dbToLin(gainDb);
+    out = truePeakLimit(mixL.map((v) => v * g), mixR.map((v) => v * g), ceilingDbTp, sr);
+    const lufs = measureIntegratedLufs(out.left, out.right, sr);
+    const err = targetLufs - lufs;
+    if (Math.abs(err) <= 0.02) break;
+    // Secant step: the limiter makes loudness grow slower than gain.
+    const slope = gainDb === prevGain ? 1 : clamp((lufs - prevLufs) / (gainDb - prevGain), 0.1, 1);
+    prevGain = gainDb;
+    prevLufs = lufs;
+    const next = clamp(gainDb + err / slope, -40, 40);
+    if (next === gainDb) break;
+    gainDb = next;
+  }
+  return out;
 }
 
 export function encodeStereoWav16AtRate(left: Float32Array, right: Float32Array, sampleRate = FOLEY_SAMPLE_RATE): Uint8Array {
@@ -113,7 +298,8 @@ export function encodeStereoWav16AtRate(left: Float32Array, right: Float32Array,
   return out;
 }
 
-function synthesizeDarkReesePulseBed(durationSec: number, bpm: number, sampleRate: number): { left: Float32Array; right: Float32Array } {
+/** Synthesized dark Reese sub-bass + kick pulse bed (the legacy default for `renderAndMasterCinemaAudio`). */
+export function synthesizeDarkReesePulseBed(durationSec: number, bpm: number, sampleRate: number): { left: Float32Array; right: Float32Array } {
   const n = Math.max(1, Math.floor(durationSec * sampleRate));
   const left = new Float32Array(n);
   const right = new Float32Array(n);
@@ -123,41 +309,53 @@ function synthesizeDarkReesePulseBed(durationSec: number, bpm: number, sampleRat
     const beatPhase = (t % beatSec) / beatSec;
     // Detuned dark Reese sub-bass + crisp transient pulse
     const f0 = 55.0;
-    const reeseL = 0.45 * sin(2 * Math.PI * f0 * t) + 0.28 * sin(2 * Math.PI * (f0 * 1.006) * t) + 0.14 * sin(2 * Math.PI * f0 * 2 * t);
-    const reeseR = 0.45 * sin(2 * Math.PI * f0 * t) + 0.28 * sin(2 * Math.PI * (f0 * 0.994) * t) + 0.14 * sin(2 * Math.PI * f0 * 2 * t + 0.4);
-    const kick = Math.exp(-beatPhase * 11) * sin(2 * Math.PI * (108 * Math.exp(-beatPhase * 7) + 44) * (beatPhase * beatSec)) * 0.55;
+    const reeseL = 0.45 * sin(2 * PI * f0 * t) + 0.28 * sin(2 * PI * (f0 * 1.006) * t) + 0.14 * sin(2 * PI * f0 * 2 * t);
+    const reeseR = 0.45 * sin(2 * PI * f0 * t) + 0.28 * sin(2 * PI * (f0 * 0.994) * t) + 0.14 * sin(2 * PI * f0 * 2 * t + 0.4);
+    const kick = exp(-beatPhase * 11) * sin(2 * PI * (108 * exp(-beatPhase * 7) + 44) * (beatPhase * beatSec)) * 0.55;
     left[i] = (reeseL * 0.42 + kick) * 0.48;
     right[i] = (reeseR * 0.42 + kick) * 0.48;
   }
   return { left, right };
 }
 
-/**
- * Render and master all `FoleyCueSpec` stems + acoustic-space convolution reverb + music/voiceover
- * sidechain ducking for a `CinemaSceneDoc` at `48 kHz`, normalized to `-14.0 LUFS` (`-1.0 dBTP` ceiling).
- */
-export function renderAndMasterCinemaAudio(
-  doc: CinemaSceneDoc,
-  opts: {
-    repoRoot?: string;
-    musicBed?: { left: Float32Array; right: Float32Array } | null;
-    voiceoverMono?: Float32Array | null;
-    targetLufs?: number;
-  } = {},
-): MasteredCinemaAudio {
-  const sr = FOLEY_SAMPLE_RATE;
-  const totalSamples = Math.max(1024, Math.floor(doc.duration * sr));
-  const targetLufs = opts.targetLufs ?? -14.0;
-  const defaultSpace: AcousticSpace = doc.acousticSpace ?? 'blasted_rock_tunnel';
+/** A cue list to mix and master without a full `CinemaSceneDoc`. */
+export interface CinemaAudioDoc {
+  cues: readonly FoleyCueSpec[];
+  durationSec: number;
+  /** Default `FOLEY_SAMPLE_RATE` (48 kHz). */
+  sampleRate?: number;
+  timeWarp?: readonly TimeWarpPoint[];
+  /** Missing bed is silence; no music is substituted. */
+  musicBed?: { left: Float32Array; right: Float32Array } | null;
+  /** Default -14.0 LUFS. */
+  targetLufs?: number;
+  /** Default -1.0 dBTP. */
+  ceilingDbTp?: number;
+  /** Decoded stems; kinds missing here render their physical layer only. */
+  stemBank?: FoleyStemBank;
+  /** Space for cues without their own `space`; default `blasted_rock_tunnel`. */
+  acousticSpace?: AcousticSpace;
+  voiceoverMono?: Float32Array | null;
+}
 
-  const bed = opts.musicBed ?? synthesizeDarkReesePulseBed(doc.duration, doc.bpm, sr);
+/**
+ * Render all cues + acoustic-space convolution reverb + music/voiceover sidechain ducking, then master to
+ * `targetLufs` through the true-peak limiter.
+ */
+export function masterCueList(doc: CinemaAudioDoc): MasteredCinemaAudio {
+  const sr = doc.sampleRate ?? FOLEY_SAMPLE_RATE;
+  const totalSamples = Math.max(1024, Math.floor(doc.durationSec * sr));
+  const targetLufs = doc.targetLufs ?? -14.0;
+  const ceilingDbTp = doc.ceilingDbTp ?? -1.0;
+  const defaultSpace: AcousticSpace = doc.acousticSpace ?? 'blasted_rock_tunnel';
+  const bed = doc.musicBed;
 
   // Group foley cues by acoustic space so each space runs one clean FFT convolution pass!
   const spaceBuffers = new Map<AcousticSpace, { left: Float32Array; right: Float32Array }>();
   const rrCounters = new Map<string, number>();
   let reversedCues = 0;
 
-  for (const cue of doc.foleyCues) {
+  for (const cue of doc.cues) {
     const space = cue.space ?? defaultSpace;
     let bus = spaceBuffers.get(space);
     if (!bus) {
@@ -167,12 +365,12 @@ export function renderAndMasterCinemaAudio(
     const rr = rrCounters.get(cue.kind) ?? 0;
     rrCounters.set(cue.kind, rr + 1);
 
-    const rendered = synthesizeFoleyCueMono(cue, rr, { repoRoot: opts.repoRoot, timeWarp: doc.timeWarp });
+    const rendered = synthesizeFoleyCueWithBank(cue, rr, { stemBank: doc.stemBank, timeWarp: doc.timeWarp, sampleRate: sr });
     if (rendered.reversed) reversedCues++;
 
-    const linGain = Math.pow(10, cue.gainDb / 20);
+    const linGain = dbToLin(cue.gainDb);
     // Constant-power stereo panner (-1 .. +1)
-    const panAngle = ((clamp(cue.pan, -1, 1) + 1) * 0.25) * Math.PI;
+    const panAngle = ((clamp(cue.pan, -1, 1) + 1) * 0.25) * PI;
     const gainL = cos(panAngle) * linGain;
     const gainR = sin(panAngle) * linGain;
 
@@ -188,7 +386,7 @@ export function renderAndMasterCinemaAudio(
   const foleyL = new Float32Array(totalSamples);
   const foleyR = new Float32Array(totalSamples);
   for (const [space, bus] of spaceBuffers) {
-    const rev = applyStereoSpaceReverb(bus.left, bus.right, space);
+    const rev = applyStereoSpaceReverb(bus.left, bus.right, space, undefined, sr);
     for (let i = 0; i < totalSamples; i++) {
       foleyL[i] += rev.left[i];
       foleyR[i] += rev.right[i];
@@ -198,67 +396,33 @@ export function renderAndMasterCinemaAudio(
   // Optional voiceover sidechain ducking (-4.5 dB on music + foley when VO envelope is active)
   const mixL = new Float32Array(totalSamples);
   const mixR = new Float32Array(totalSamples);
+  const vo = doc.voiceoverMono;
   let voEnv = 0;
-  const atk = 1 - Math.exp(-1 / (0.015 * sr));
-  const rel = 1 - Math.exp(-1 / (0.18 * sr));
+  const atk = 1 - exp(-1 / (0.015 * sr));
+  const rel = 1 - exp(-1 / (0.18 * sr));
 
   for (let i = 0; i < totalSamples; i++) {
-    const vo = opts.voiceoverMono && i < opts.voiceoverMono.length ? opts.voiceoverMono[i] : 0;
-    const absVo = Math.abs(vo);
+    const v = vo && i < vo.length ? vo[i] : 0;
+    const absVo = Math.abs(v);
     voEnv += (absVo - voEnv) * (absVo > voEnv ? atk : rel);
     const duck = voEnv > 0.03 ? Math.max(0.58, 1 - voEnv * 1.4) : 1.0;
 
-    const bL = i < bed.left.length ? bed.left[i] : 0;
-    const bR = i < bed.right.length ? bed.right[i] : 0;
-    mixL[i] = (bL + foleyL[i]) * duck + vo;
-    mixR[i] = (bR + foleyR[i]) * duck + vo;
+    const bL = bed && i < bed.left.length ? bed.left[i] : 0;
+    const bR = bed && i < bed.right.length ? bed.right[i] : 0;
+    mixL[i] = (bL + foleyL[i]) * duck + v;
+    mixR[i] = (bR + foleyR[i]) * duck + v;
   }
 
-  // Normalize to targetLufs (-14.0 LUFS) + -1.0 dBTP lookahead brickwall ceiling (`0.89125`)
-  const ceiling = Math.pow(10, -1.05 / 20); // -1.05 dBTP safe ceiling
-  const rawLufs = measureIntegratedLufs(mixL, mixR, sr);
-  const makeupGain = clamp(Math.pow(10, (targetLufs - rawLufs) / 20), 0.05, 18.0);
-
-  let gainEnv = 1.0;
-  const limRel = 1 - Math.exp(-1 / (0.065 * sr));
-  for (let i = 0; i < totalSamples; i++) {
-    const sL = mixL[i] * makeupGain;
-    const sR = mixR[i] * makeupGain;
-    const pk = Math.max(Math.abs(sL), Math.abs(sR));
-    const needed = pk > ceiling ? ceiling / pk : 1.0;
-    if (needed < gainEnv) gainEnv = needed;
-    else gainEnv += (1.0 - gainEnv) * limRel;
-    mixL[i] = clamp(sL * gainEnv, -ceiling, ceiling);
-    mixR[i] = clamp(sR * gainEnv, -ceiling, ceiling);
-  }
-
-  // Second fine trim pass if heavy limiting pulled integrated LUFS > 0.8 dB below target
-  const postLimLufs = measureIntegratedLufs(mixL, mixR, sr);
-  if (targetLufs - postLimLufs > 0.6) {
-    const boost = clamp(Math.pow(10, (targetLufs - postLimLufs) * 0.75 / 20), 1.0, 2.2);
-    for (let i = 0; i < totalSamples; i++) {
-      mixL[i] = Math.tanh((mixL[i] * boost) / ceiling) * ceiling;
-      mixR[i] = Math.tanh((mixR[i] * boost) / ceiling) * ceiling;
-    }
-  }
-
-  const integratedLufs = measureIntegratedLufs(mixL, mixR, sr);
-  const truePeakDbTp = measureTruePeakDbTp(mixL, mixR);
-  const wavBytes = encodeStereoWav16AtRate(mixL, mixR, sr);
-
+  const out = normalizeAndLimit(mixL, mixR, sr, targetLufs, ceilingDbTp);
   return {
     sampleRate: sr,
-    durationSec: doc.duration,
-    left: mixL,
-    right: mixR,
-    wavBytes,
-    integratedLufs,
-    truePeakDbTp,
-    cuesRendered: doc.foleyCues.length,
+    durationSec: doc.durationSec,
+    left: out.left,
+    right: out.right,
+    wavBytes: encodeStereoWav16AtRate(out.left, out.right, sr),
+    integratedLufs: measureIntegratedLufs(out.left, out.right, sr),
+    truePeakDbTp: measureTruePeakDbTp(out.left, out.right),
+    cuesRendered: doc.cues.length,
     reversedCues,
   };
-}
-
-export function renderSingleFoleyCuePreview(cue: FoleyCueSpec, roundRobinIndex = 0) {
-  return synthesizeFoleyCueMono(cue, roundRobinIndex);
 }

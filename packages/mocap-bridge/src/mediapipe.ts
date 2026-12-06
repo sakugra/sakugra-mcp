@@ -146,13 +146,24 @@ export function mediapipeResultToFrame(results: MediapipeResults, timestamp_ms: 
   // ---- hands
   const hands = results.hands?.landmarks ?? [];
   const labels = results.hands?.handedness ?? results.hands?.handednesses ?? [];
-  const usable: { pts: number[]; label: string }[] = [];
+  const usable: { pts: number[]; world: number[] | null; label: string }[] = [];
   hands.forEach((h, i) => {
     if (h.length !== N_HAND) return note(`hand ${i}: ${h.length} landmarks, expected ${N_HAND}; dropped`);
     const pts = flat3(h);
     if (!pts) return note(`hand ${i}: a landmark has no finite x, y; dropped`);
-    usable.push({ pts, label: (labels[i]?.[0]?.categoryName ?? labels[i]?.[0]?.displayName ?? '').toLowerCase() });
+    // world landmarks (metres, wrist-relative) ride along with their hand; a bad set is dropped alone
+    const w = results.hands?.worldLandmarks?.[i];
+    let world: number[] | null = null;
+    if (w) {
+      world = w.length === N_HAND ? flat3(w) : null;
+      if (!world) note(`hand ${i} world: not ${N_HAND} finite landmarks; dropped`);
+    }
+    usable.push({ pts, world, label: (labels[i]?.[0]?.categoryName ?? labels[i]?.[0]?.displayName ?? '').toLowerCase() });
   });
+  const setHand = (side: 'l' | 'r', h: (typeof usable)[number]): void => {
+    frame[`hand_${side}`] = h.pts;
+    if (h.world) frame[`hand_world_${side}`] = h.world;
+  };
   if (usable.length) {
     if (frame.pose) {
       // each hand goes to the pose wrist it sits on; the best pairing over both wrists wins
@@ -172,17 +183,17 @@ export function mediapipeResultToFrame(results: MediapipeResults, timestamp_ms: 
           }
         }
       }
-      if (best[0] >= 0) frame.hand_l = usable[best[0]].pts;
-      if (best[1] >= 0) frame.hand_r = usable[best[1]].pts;
+      if (best[0] >= 0) setHand('l', usable[best[0]]);
+      if (best[1] >= 0) setHand('r', usable[best[1]]);
       const strays = usable.length - (best[0] >= 0 ? 1 : 0) - (best[1] >= 0 ? 1 : 0);
       if (strays > 0) note(`hands: ${strays} not on a wrist of person ${opt.person}; dropped`);
     } else {
       // no pose to attach to: the hand task's label, exchanged (it assumes a mirrored image)
       for (const h of usable) {
-        const side = h.label === 'left' ? 'hand_r' : h.label === 'right' ? 'hand_l' : null;
+        const side = h.label === 'left' ? 'r' : h.label === 'right' ? 'l' : null;
         if (!side) note('hands: a hand without a pose and without a Left/Right label; dropped');
-        else if (frame[side]) note(`hands: two hands labelled for ${side}; kept the first`);
-        else frame[side] = h.pts;
+        else if (frame[`hand_${side}`]) note(`hands: two hands labelled for hand_${side}; kept the first`);
+        else setHand(side, h);
       }
     }
   }

@@ -100,7 +100,8 @@ function uniformFilter1d(arr: Float32Array, windowSize: number): Float32Array {
  * (`0..4.2s` detuned tape pad + `1.48s` vessel shatter crash, `4.2..10.2s` 196 BPM chopped Amen
  * breaks + Reese sub, `10.2..16.2s` Sanctuary pad + crystalline bells).
  */
-export function synthesizeStarterBreakcoreStereo(durationSec = 16.2, sr = 44100, seed = 196): { left: Float32Array; right: Float32Array; mono: Float32Array; sampleRate: number } {
+export function synthesizeStarterBreakcoreStereo(durationSec = 16.2, sr = 44100, seedOrOpts: number | { seed?: number; bpm?: number } = 196): { left: Float32Array; right: Float32Array; mono: Float32Array; sampleRate: number } {
+  const { seed = 196, bpm = 196.0 } = typeof seedOrOpts === 'number' ? { seed: seedOrOpts } : seedOrOpts;
   const n = Math.max(1, Math.floor(durationSec * sr));
   const mixL = new Float64Array(n);
   const mixR = new Float64Array(n);
@@ -158,7 +159,6 @@ export function synthesizeStarterBreakcoreStereo(durationSec = 16.2, sr = 44100,
   }
 
   // 3. 196 BPM Chopped Breakcore Amen Drums (4.2s .. 10.2s)
-  const bpm = 196.0;
   const sixteenth = 60.0 / bpm / 4.0;
   const hpCoeffs = designHighpassBiquad(5500, sr);
   let stepT = 4.2;
@@ -300,8 +300,10 @@ export function encodeStereoWav16(left: Float32Array, right: Float32Array, sampl
 /**
  * Analyze mono Float32 PCM samples into DAW waveform peaks, 60fps `sub` / `snare` / `pad`
  * modulation envelopes, and sample-accurate 55ms Amen transient snap markers (`AudioAnalysisSpec`).
+ * `thresholdRatio` is the minimum normalised snare flux for a transient (default 0.3);
+ * `percentile` is the flux quantile that normalises it to 1 (default 0.985).
  */
-export function analyzeBreakcorePcm(mono: Float32Array, sampleRate = 44100, fps = 60, waveformHz = 160): AudioAnalysisSpec {
+export function analyzeBreakcorePcm(mono: Float32Array, sampleRate = 44100, fps = 60, waveformHz = 160, { thresholdRatio = 0.3, percentile: fluxPercentile = 0.985 }: { thresholdRatio?: number; percentile?: number } = {}): AudioAnalysisSpec {
   if (mono.length < Math.floor(sampleRate / 10)) {
     const minimal: AudioAnalysisSpec = {
       duration: 0.1,
@@ -361,7 +363,7 @@ export function analyzeBreakcorePcm(mono: Float32Array, sampleRate = 44100, fps 
     const prev = i === 0 ? snrRms[0] : snrRms[i - 1];
     snrFlux[i] = Math.max(0, snrRms[i] - prev);
   }
-  const p985Flux = Math.max(percentile(snrFlux, 0.985), 0.02);
+  const p985Flux = Math.max(percentile(snrFlux, fluxPercentile), 0.02);
   const snrNorm = new Float32Array(nEnv);
   for (let i = 0; i < nEnv; i++) snrNorm[i] = Math.max(0, Math.min(1, snrFlux[i] / p985Flux));
 
@@ -378,7 +380,7 @@ export function analyzeBreakcorePcm(mono: Float32Array, sampleRate = 44100, fps 
   const minDist = Math.max(1, Math.floor(0.055 * fps));
   const candidates: number[] = [];
   for (let i = 1; i + 1 < nEnv; i++) {
-    if (snrNorm[i] >= 0.3 && snrNorm[i] >= snrNorm[i - 1] && snrNorm[i] > snrNorm[i + 1]) {
+    if (snrNorm[i] >= thresholdRatio && snrNorm[i] >= snrNorm[i - 1] && snrNorm[i] > snrNorm[i + 1]) {
       candidates.push(i);
     }
   }

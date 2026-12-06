@@ -22,7 +22,7 @@
  * 6 decimals and scores to 4, `-0` never written. write(read(text)) === text for any file
  * the writer produced.
  */
-import { arr, assertValid, bool, int, lit, nullable, num, obj, refine, str, validate, type Infer } from '@sakugra/contracts';
+import { arr, assertValid, bool, int, lit, nullable, num, obj, opt, refine, str, validate, type Infer } from '@sakugra/contracts';
 
 export const LANDMARKS_FORMAT = 'sakugra.landmarks';
 export const LANDMARKS_VERSION = 1;
@@ -69,6 +69,9 @@ export const LandmarkFrame = obj({
   hand_r: flat(N_HAND * 3),
   face: flat(N_FACE * 3),
   blendshapes: flat(N_BLEND),
+  /** MediaPipe hand world landmarks, 21 * [x, y, z] metres about the wrist; absent unless the capture carried them. */
+  hand_world_l: opt(flat(N_HAND * 3)),
+  hand_world_r: opt(flat(N_HAND * 3)),
 });
 export type LandmarkFrame = Infer<typeof LandmarkFrame>;
 
@@ -128,7 +131,9 @@ export function writeLandmarks(track: LandmarkTrack): string {
   const lines = track.frames.map(
     (f) =>
       `{"t_us":${f.t_us},"pose":${list(f.pose, POSE_STRIDE, 3)},"pose_world":${list(f.pose_world, 3, 3)},` +
-      `"hand_l":${list(f.hand_l, 3, 3)},"hand_r":${list(f.hand_r, 3, 3)},"face":${list(f.face, 3, 3)},"blendshapes":${list(f.blendshapes, 1, 0)}}`,
+      `"hand_l":${list(f.hand_l, 3, 3)},"hand_r":${list(f.hand_r, 3, 3)},"face":${list(f.face, 3, 3)},"blendshapes":${list(f.blendshapes, 1, 0)}` +
+      // written only when present, so captures without hand world landmarks keep their exact bytes
+      `${f.hand_world_l !== undefined ? `,"hand_world_l":${list(f.hand_world_l, 3, 3)}` : ''}${f.hand_world_r !== undefined ? `,"hand_world_r":${list(f.hand_world_r, 3, 3)}` : ''}}`,
   );
   return head + lines.join(',\n') + '\n]}\n';
 }
@@ -170,17 +175,23 @@ export function unmirrorLandmarks(track: LandmarkTrack): LandmarkTrack {
     return o;
   };
   const flipFlat = (v: number[] | null): number[] | null => (v ? v.map((x, i) => (i % 3 === 0 ? 1 - x : x)) : null);
+  const flipWorld = (v: number[] | null | undefined): number[] | null => (v ? v.map((x, i) => (i % 3 === 0 ? -x : x)) : null);
   return {
     ...track,
     camera: { ...track.camera, mirrored: false },
-    frames: track.frames.map((f) => ({
-      t_us: f.t_us,
-      pose: swapPose(f.pose, POSE_STRIDE, (x) => 1 - x),
-      pose_world: swapPose(f.pose_world, 3, (x) => -x),
-      hand_l: flipFlat(f.hand_r),
-      hand_r: flipFlat(f.hand_l),
-      face: flipFlat(f.face),
-      blendshapes: f.blendshapes ? f.blendshapes.slice() : null,
-    })),
+    frames: track.frames.map((f) => {
+      const out: LandmarkFrame = {
+        t_us: f.t_us,
+        pose: swapPose(f.pose, POSE_STRIDE, (x) => 1 - x),
+        pose_world: swapPose(f.pose_world, 3, (x) => -x),
+        hand_l: flipFlat(f.hand_r),
+        hand_r: flipFlat(f.hand_l),
+        face: flipFlat(f.face),
+        blendshapes: f.blendshapes ? f.blendshapes.slice() : null,
+      };
+      if (f.hand_world_r !== undefined) out.hand_world_l = flipWorld(f.hand_world_r);
+      if (f.hand_world_l !== undefined) out.hand_world_r = flipWorld(f.hand_world_l);
+      return out;
+    }),
   };
 }

@@ -32,6 +32,14 @@ export interface CartridgeGbuffer {
   readonly emissionRgba?: Uint8Array;
   /** Semantic part id per texel (`0` = background). */
   readonly partIds?: ArrayLike<number>;
+  /** Linear view depth per texel (larger = farther); a >5% jump to an inside neighbour marks an interior edge. */
+  readonly depth?: Float32Array | Float64Array;
+  /** Interior crease/edge strength per texel (Uint8 `0..255` or Float `0..1`). */
+  readonly crease?: Uint8Array | Float32Array;
+  /** Alias for `crease` (used when `crease` is absent). */
+  readonly edge?: Uint8Array | Float32Array;
+  /** Construction-line mask per texel (`0..255`), max-combined with the background grid, inside too. */
+  readonly construction?: Uint8Array;
 }
 
 export interface CartridgeApplyOptions {
@@ -39,9 +47,26 @@ export interface CartridgeApplyOptions {
   readonly lightDir?: readonly [number, number, number];
   /** Paint the cartridge's own ground instead of keeping the background transparent. */
   readonly ground?: boolean;
+  /** Render texels per design texel (`2` = a 2x G-buffer): sets `pxScale` and scales rim/pillow/Sobel/grid radii. Default 1. */
+  readonly texelScale?: number;
+  /** Background construction grid every 16 design texels. Default true. */
+  readonly grid?: boolean;
+  /** `auto` levels the subject's tone per frame; fixed `{ lo, hi }` stops tone pumping across live frames. */
+  readonly luma?: 'auto' | { readonly lo: number; readonly hi: number };
+  /** Write RGBA8 into this buffer (`width * height * 4`) instead of allocating. */
+  readonly out?: Uint8Array;
+  /**
+   * Reuse a field. Apply/explain: a field from `buildCartridgeSurfaceField` for this same gbuf (its
+   * build options win). `buildCartridgeSurfaceField`: a previous field to overwrite in place.
+   */
+  readonly field?: CartridgeSurfaceField;
 }
 
+/** Kernel part id painted in the cartridge accent colour. */
+export const PART_ACCENT = 4 as const;
+
 const DEFAULT_LIGHT: readonly [number, number, number] = [-0.45, 0.6, 0.66];
+const DEPTH_JUMP = 0.05;
 
 export function gbufferFromRenderedSheets(sheets: { diffuse: Image; normal?: Image; emission?: Image; partIds?: ArrayLike<number> }): CartridgeGbuffer {
   const { width, height } = sheets.diffuse;
@@ -59,6 +84,9 @@ function checkGbuffer(g: CartridgeGbuffer): void {
   if (g.normalRgba && g.normalRgba.length !== n * 4) throw new Error('CartridgeGbuffer: normalRgba size mismatch');
   if (g.emissionRgba && g.emissionRgba.length !== n * 4) throw new Error('CartridgeGbuffer: emissionRgba size mismatch');
   if (g.partIds && g.partIds.length !== n) throw new Error('CartridgeGbuffer: partIds size mismatch');
+  for (const name of ['depth', 'crease', 'edge', 'construction'] as const) {
+    if (g[name] && g[name].length !== n) throw new Error(`CartridgeGbuffer: ${name} size mismatch`);
+  }
 }
 
 function cartridgeOrThrow(id: string): StyleCartridgeSpec {
@@ -70,12 +98,11 @@ function cartridgeOrThrow(id: string): StyleCartridgeSpec {
 const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v);
 const luma601 = (r: number, g: number, b: number): number => (299 * r + 587 * g + 114 * b) / 255000;
 
-/** Two-pass (1, sqrt2) chamfer distance to the nearest `target` texel; off-image counts as `border`. */
-function chamfer(target: Uint8Array, w: number, h: number, borderIsTarget: boolean): Float64Array {
+/** Two-pass (1, sqrt2) chamfer distance into `d` to the nearest `target` texel; off-image counts as `border`. */
+function chamfer(target: Uint8Array, w: number, h: number, borderIsTarget: boolean, d: Float64Array): Float64Array {
   const BIG = 1e9;
   const D = Math.SQRT2;
-  const d = new Float64Array(w * h);
-  for (let k = 0; k < d.length; k++) d[k] = target[k] ? 0 : BIG;
+  for (let k = 0; k < w * h; k++) d[k] = target[k] ? 0 : BIG;
   const edge = borderIsTarget ? 0 : BIG;
   const at = (x: number, y: number): number => (x < 0 || y < 0 || x >= w || y >= h ? edge : d[y * w + x]);
   for (let y = 0; y < h; y++) {
@@ -95,65 +122,128 @@ function chamfer(target: Uint8Array, w: number, h: number, borderIsTarget: boole
   return d;
 }
 
-interface SurfaceField {
-  w: number;
-  h: number;
-  sdf: Float64Array;
-  nx: Float64Array;
-  ny: Float64Array;
-  nz: Float64Array;
-  luma: Float64Array;
-  gx: Float64Array;
-  gy: Float64Array;
-  mag: Float64Array;
-  part: Int32Array;
-  construction: Float64Array;
-  spark: Float64Array;
-  rim: Float64Array;
+/** Per-texel surface samples for one G-buffer; build once, shade any number of cartridges from it. */
+export interface CartridgeSurfaceField {
+  readonly w: number;
+  readonly h: number;
+  /** `texelScale` the field was built with; reaches the kernel as `pxScale`. */
+  texelScale: number;
+  readonly sdf: Float64Array;
+  readonly nx: Float64Array;
+  readonly ny: Float64Array;
+  readonly nz: Float64Array;
+  readonly luma: Float64Array;
+  readonly gx: Float64Array;
+  readonly gy: Float64Array;
+  readonly mag: Float64Array;
+  readonly part: Int32Array;
+  readonly construction: Float64Array;
+  readonly spark: Float64Array;
+  readonly rim: Float64Array;
 }
 
-/** Derive the full per-texel surface sample set once; shared by every cartridge. */
-function surfaceField(g: CartridgeGbuffer, lightDir: readonly [number, number, number]): SurfaceField {
+/** Kernel input; `pxScale` is Slice A's contract field (ignored by kernels that predate it). */
+type KernelSample = { -readonly [K in keyof CartridgeSurfaceSample]: CartridgeSurfaceSample[K] } & { pxScale: number };
+
+const makeScratch = (n: number) => ({
+  n, inside: new Uint8Array(n), outside: new Uint8Array(n), edgeOut: new Uint8Array(n),
+  dToOut: new Float64Array(n), dToIn: new Float64Array(n), dToEdge: new Float64Array(n),
+  sdfPx: new Float64Array(n), bevel: new Float64Array(n), edge: new Float64Array(n),
+});
+// Intermediate buffers shared by every build of the same size (builds are synchronous), so live frames allocate nothing.
+let scratch = makeScratch(0);
+
+function newField(w: number, h: number): CartridgeSurfaceField {
+  const n = w * h;
+  const F = (): Float64Array => new Float64Array(n);
+  return { w, h, texelScale: 1, sdf: F(), nx: F(), ny: F(), nz: F(), luma: F(), gx: F(), gy: F(), mag: F(), part: new Int32Array(n), construction: F(), spark: F(), rim: F() };
+}
+
+/**
+ * Derive the full per-texel surface sample set once; shared by every cartridge. Pass the previous
+ * frame's field as `opts.field` to overwrite it in place (same size) instead of allocating.
+ */
+export function buildCartridgeSurfaceField(g: CartridgeGbuffer, opts: CartridgeApplyOptions = {}): CartridgeSurfaceField {
   checkGbuffer(g);
+  const s = opts.texelScale ?? 1;
+  if (!(Number.isFinite(s) && s > 0)) throw new Error(`buildCartridgeSurfaceField: texelScale must be a finite number > 0, got ${s}`);
+  const fixed = opts.luma && opts.luma !== 'auto' ? opts.luma : null;
+  if (fixed && !(Number.isFinite(fixed.lo) && Number.isFinite(fixed.hi) && fixed.hi > fixed.lo)) throw new Error('buildCartridgeSurfaceField: luma needs finite lo < hi');
+  const lightDir = opts.lightDir ?? DEFAULT_LIGHT;
+  const grid = opts.grid ?? true;
   const w = g.width;
   const h = g.height;
   const n = w * h;
-  const inside = new Uint8Array(n);
-  const outside = new Uint8Array(n);
+  if (scratch.n !== n) scratch = makeScratch(n);
+  const { inside, outside, edgeOut, dToOut, dToIn, dToEdge, sdfPx, bevel, edge } = scratch;
   for (let k = 0; k < n; k++) {
-    if (g.diffuseRgba[k * 4 + 3] > 0) inside[k] = 1;
-    else outside[k] = 1;
+    inside[k] = g.diffuseRgba[k * 4 + 3] > 0 ? 1 : 0;
+    outside[k] = 1 - inside[k];
   }
-  const dToOut = chamfer(outside, w, h, true);
-  const dToIn = chamfer(inside, w, h, false);
-  const sdfPx = new Float64Array(n);
+  chamfer(outside, w, h, true, dToOut);
+  chamfer(inside, w, h, false, dToIn);
   for (let k = 0; k < n; k++) sdfPx[k] = inside[k] ? 0.5 - dToOut[k] : dToIn[k] - 0.5;
   const norm = 1 / Math.max(w, h);
 
+  // Interior edges (depth steps, crease marks) feed rim + edge, and bevel pillow normals like the contour does.
+  const crease = g.crease ?? g.edge;
+  const depth = g.depth;
+  const hasEdges = !!(depth || crease);
+  let bev = sdfPx;
+  if (hasEdges) {
+    const cs = crease instanceof Uint8Array ? 1 / 255 : 1;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const k = y * w + x;
+        let e = 0;
+        if (inside[k]) {
+          if (crease) e = clamp01(crease[k] * cs);
+          if (depth && e < 1) {
+            // The nearer side of a depth step is the occluding edge.
+            const z = depth[k];
+            const lim = DEPTH_JUMP * Math.abs(z);
+            const far = (q: number): boolean => inside[q] === 1 && depth[q] - z > lim;
+            if ((x > 0 && far(k - 1)) || (x + 1 < w && far(k + 1)) || (y > 0 && far(k - w)) || (y + 1 < h && far(k + w))) e = 1;
+          }
+        }
+        edge[k] = e;
+        edgeOut[k] = outside[k] || e >= 0.5 ? 1 : 0;
+      }
+    }
+    chamfer(edgeOut, w, h, true, dToEdge);
+    for (let k = 0; k < n; k++) bevel[k] = inside[k] ? 0.5 - dToEdge[k] : sdfPx[k];
+    bev = bevel;
+  }
+
   const ll = Math.sqrt(lightDir[0] * lightDir[0] + lightDir[1] * lightDir[1] + lightDir[2] * lightDir[2]) || 1;
   const lx = lightDir[0] / ll, ly = lightDir[1] / ll, lz = lightDir[2] / ll;
-  const pillowR = Math.max(2, Math.min(w, h) / 24);
+  const pillowR = Math.max(2 * s, Math.min(w, h) / 24);
 
-  const f: SurfaceField = {
-    w, h,
-    sdf: new Float64Array(n), nx: new Float64Array(n), ny: new Float64Array(n), nz: new Float64Array(n),
-    luma: new Float64Array(n), gx: new Float64Array(n), gy: new Float64Array(n), mag: new Float64Array(n),
-    part: new Int32Array(n), construction: new Float64Array(n), spark: new Float64Array(n), rim: new Float64Array(n),
-  };
+  const f = opts.field && opts.field.w === w && opts.field.h === h ? opts.field : newField(w, h);
+  f.texelScale = s;
   let lo = Infinity;
   let hi = -Infinity;
-  const sd = (x: number, y: number): number => sdfPx[(y < 0 ? 0 : y >= h ? h - 1 : y) * w + (x < 0 ? 0 : x >= w ? w - 1 : x)];
+  const sd = (x: number, y: number): number => bev[(y < 0 ? 0 : y >= h ? h - 1 : y) * w + (x < 0 ? 0 : x >= w ? w - 1 : x)];
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const k = y * w + x;
       f.sdf[k] = sdfPx[k] * norm;
       const o = k * 4;
-      if (g.emissionRgba && g.emissionRgba[o + 3] > 0) f.spark[k] = luma601(g.emissionRgba[o], g.emissionRgba[o + 1], g.emissionRgba[o + 2]);
+      f.spark[k] = g.emissionRgba && g.emissionRgba[o + 3] > 0 ? luma601(g.emissionRgba[o], g.emissionRgba[o + 1], g.emissionRgba[o + 2]) : 0;
+      const cm = g.construction ? g.construction[k] / 255 : 0;
       if (!inside[k]) {
+        f.nx[k] = 0;
+        f.ny[k] = 0;
         f.nz[k] = 1;
-        f.construction[k] = x % 16 === 0 || y % 16 === 0 ? 0.6 : 0;
+        f.luma[k] = 0;
+        f.part[k] = 0;
+        f.rim[k] = 0;
+        // Grid every 16 design texels (x / 1 === x, so texelScale 1 is the original grid).
+        const gv = grid && (Math.floor(x / s) % 16 === 0 || Math.floor(y / s) % 16 === 0) ? 0.6 : 0;
+        f.construction[k] = Math.max(gv, cm);
         continue;
       }
+      f.construction[k] = cm;
       let nx = 0, ny = 0, nz = 1;
       if (g.normalRgba && g.normalRgba[o + 3] > 0) {
         nx = g.normalRgba[o] / 127.5 - 1;
@@ -164,7 +254,7 @@ function surfaceField(g: CartridgeGbuffer, lightDir: readonly [number, number, n
         const ux = (sd(x + 1, y) - sd(x - 1, y)) * 0.5;
         const uy = (sd(x, y + 1) - sd(x, y - 1)) * 0.5;
         const ul = Math.sqrt(ux * ux + uy * uy);
-        const t = clamp01(1 + sdfPx[k] / pillowR);
+        const t = clamp01(1 + bev[k] / pillowR);
         if (ul > 1e-9) {
           nx = (ux / ul) * t;
           ny = (-uy / ul) * t;
@@ -182,38 +272,51 @@ function surfaceField(g: CartridgeGbuffer, lightDir: readonly [number, number, n
       f.nz[k] = nz;
       const lambert = Math.max(0, nx * lx + ny * ly + nz * lz);
       const l = 0.6 * luma601(g.diffuseRgba[o], g.diffuseRgba[o + 1], g.diffuseRgba[o + 2]) + 0.4 * lambert;
-      f.luma[k] = l;
-      if (l < lo) lo = l;
-      if (l > hi) hi = l;
+      if (fixed) f.luma[k] = clamp01((l - fixed.lo) / (fixed.hi - fixed.lo));
+      else {
+        f.luma[k] = l;
+        if (l < lo) lo = l;
+        if (l > hi) hi = l;
+      }
       f.part[k] = g.partIds ? g.partIds[k] : 1;
       const fres = 1 - nz;
-      f.rim[k] = Math.max(clamp01(1 - (dToOut[k] - 1) / 2), fres * fres);
+      const rim = Math.max(clamp01(1 - (dToOut[k] / s - 1) / 2), fres * fres);
+      f.rim[k] = hasEdges ? Math.max(rim, edge[k]) : rim;
     }
   }
   // Auto-level the subject's tone so every cartridge sees the full [0..1] range.
-  if (hi - lo > 0.05) for (let k = 0; k < n; k++) if (inside[k]) f.luma[k] = (f.luma[k] - lo) / (hi - lo);
-  // 3x3 Sobel on the luma field (background = 0, so the silhouette is a strong edge).
+  if (!fixed && hi - lo > 0.05) for (let k = 0; k < n; k++) if (inside[k]) f.luma[k] = (f.luma[k] - lo) / (hi - lo);
+  // 3x3 Sobel on the luma field (background = 0, so the silhouette is a strong edge); taps span `r` texels = one design texel.
+  const r = Math.max(1, Math.round(s));
   const L = (x: number, y: number): number => f.luma[(y < 0 ? 0 : y >= h ? h - 1 : y) * w + (x < 0 ? 0 : x >= w ? w - 1 : x)];
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const k = y * w + x;
-      const gx = L(x + 1, y - 1) + 2 * L(x + 1, y) + L(x + 1, y + 1) - L(x - 1, y - 1) - 2 * L(x - 1, y) - L(x - 1, y + 1);
-      const gy = L(x - 1, y + 1) + 2 * L(x, y + 1) + L(x + 1, y + 1) - L(x - 1, y - 1) - 2 * L(x, y - 1) - L(x + 1, y - 1);
+      const gx = L(x + r, y - r) + 2 * L(x + r, y) + L(x + r, y + r) - L(x - r, y - r) - 2 * L(x - r, y) - L(x - r, y + r);
+      const gy = L(x - r, y + r) + 2 * L(x, y + r) + L(x + r, y + r) - L(x - r, y - r) - 2 * L(x, y - r) - L(x + r, y - r);
       f.gx[k] = gx / 4;
       f.gy[k] = gy / 4;
-      f.mag[k] = clamp01(Math.sqrt(gx * gx + gy * gy) / 4);
+      const mag = clamp01(Math.sqrt(gx * gx + gy * gy) / 4);
+      f.mag[k] = hasEdges ? Math.max(mag, edge[k]) : mag;
     }
   }
   return f;
 }
 
-function sampleAt(f: SurfaceField, x: number, y: number): CartridgeSurfaceSample {
+function fieldFor(g: CartridgeGbuffer, opts: CartridgeApplyOptions): CartridgeSurfaceField {
+  if (!opts.field) return buildCartridgeSurfaceField(g, opts);
+  checkGbuffer(g);
+  if (opts.field.w !== g.width || opts.field.h !== g.height) throw new Error(`CartridgeApplyOptions.field is ${opts.field.w}x${opts.field.h}, gbuf is ${g.width}x${g.height}`);
+  return opts.field;
+}
+
+function sampleAt(f: CartridgeSurfaceField, x: number, y: number): KernelSample {
   const k = y * f.w + x;
   return {
     x, y, width: f.w, height: f.h,
     sdf: f.sdf[k], nx: f.nx[k], ny: f.ny[k], nz: f.nz[k], luma: f.luma[k],
     edgeGx: f.gx[k], edgeGy: f.gy[k], edgeMag: f.mag[k], partId: f.part[k],
-    constructionMask: f.construction[k], sparkMask: f.spark[k], rimMask: f.rim[k],
+    constructionMask: f.construction[k], sparkMask: f.spark[k], rimMask: f.rim[k], pxScale: f.texelScale,
   };
 }
 
@@ -222,17 +325,33 @@ function shadeTexel(c: StyleCartridgeSpec, s: CartridgeSurfaceSample, ground: bo
   return evalStyleCartridgePixel(c, s);
 }
 
-function shadeField(c: StyleCartridgeSpec, f: SurfaceField, ground: boolean): Image {
-  const rgba = new Uint8Array(f.w * f.h * 4);
+/** Hot loop: one reused sample object (kernels only read it) and direct channel writes. */
+function shadeField(c: StyleCartridgeSpec, f: CartridgeSurfaceField, ground: boolean, out?: Uint8Array): Image {
+  const rgba = out ?? new Uint8Array(f.w * f.h * 4);
+  if (rgba.length !== f.w * f.h * 4) throw new Error(`CartridgeApplyOptions.out has ${rgba.length} bytes, need ${f.w * f.h * 4}`);
+  const s = sampleAt(f, 0, 0);
   for (let y = 0; y < f.h; y++) {
-    for (let x = 0; x < f.w; x++) rgba.set(shadeTexel(c, sampleAt(f, x, y), ground), (y * f.w + x) * 4);
+    for (let x = 0; x < f.w; x++) {
+      const k = y * f.w + x;
+      const o = k * 4;
+      if (!ground && f.sdf[k] > 0) {
+        rgba[o] = rgba[o + 1] = rgba[o + 2] = rgba[o + 3] = 0;
+        continue;
+      }
+      s.x = x; s.y = y;
+      s.sdf = f.sdf[k]; s.nx = f.nx[k]; s.ny = f.ny[k]; s.nz = f.nz[k]; s.luma = f.luma[k];
+      s.edgeGx = f.gx[k]; s.edgeGy = f.gy[k]; s.edgeMag = f.mag[k]; s.partId = f.part[k];
+      s.constructionMask = f.construction[k]; s.sparkMask = f.spark[k]; s.rimMask = f.rim[k];
+      const p = evalStyleCartridgePixel(c, s);
+      rgba[o] = p[0]; rgba[o + 1] = p[1]; rgba[o + 2] = p[2]; rgba[o + 3] = p[3];
+    }
   }
   return { width: f.w, height: f.h, rgba };
 }
 
 export function applyStyleCartridgeToGbuffer(cartridgeId: string, gbuf: CartridgeGbuffer, opts: CartridgeApplyOptions = {}): Image {
   const c = cartridgeOrThrow(cartridgeId);
-  return shadeField(c, surfaceField(gbuf, opts.lightDir ?? DEFAULT_LIGHT), opts.ground ?? false);
+  return shadeField(c, fieldFor(gbuf, opts), opts.ground ?? false, opts.out);
 }
 
 export interface CartridgeTexelExplanation {
@@ -262,7 +381,7 @@ export interface CartridgeTexelExplanation {
 export function explainCartridgeTexel(cartridgeId: string, gbuf: CartridgeGbuffer, x: number, y: number, opts: CartridgeApplyOptions = {}): CartridgeTexelExplanation {
   const c = cartridgeOrThrow(cartridgeId);
   if (!(Number.isInteger(x) && Number.isInteger(y) && x >= 0 && y >= 0 && x < gbuf.width && y < gbuf.height)) throw new Error(`explainCartridgeTexel: (${x}, ${y}) is outside ${gbuf.width}x${gbuf.height}`);
-  const s = sampleAt(surfaceField(gbuf, opts.lightDir ?? DEFAULT_LIGHT), x, y);
+  const s = sampleAt(fieldFor(gbuf, opts), x, y);
   const out = shadeTexel(c, s, opts.ground ?? false);
   const hex = '#' + out.slice(0, 3).map((v) => v.toString(16).padStart(2, '0')).join('');
   const inside = s.sdf <= 0;
@@ -314,7 +433,7 @@ export function render20StyleProofMatrixPng(
   gbuf: CartridgeGbuffer,
   opts: { title?: string; scale?: number } = {},
 ): { png: Uint8Array; width: number; height: number; receipt: SakugraProvenanceReceipt; perStyleSha256: Record<string, string> } {
-  const field = surfaceField(gbuf, DEFAULT_LIGHT);
+  const field = buildCartridgeSurfaceField(gbuf);
   const scale = Math.max(1, Math.floor(opts.scale ?? Math.round(192 / Math.max(gbuf.width, gbuf.height))));
   const title = opts.title ?? `SAKUGRA ${STYLE_CARTRIDGES.length}-STYLE PROOF MATRIX`;
   const COLS = 5;

@@ -12,3 +12,4 @@ export * from './gif.ts';
 export * from './portrait.ts';
 export * from './diagnostics.ts';
 export * from './cartridgeBridge.ts';
+export * from './seamCheck.ts';

@@ -89,9 +89,37 @@ export function lowpassZeroPhase(x: ArrayLike<number>, fs_hz: number, cutoff_hz 
   return filtfilt(sos, x, Math.ceil((3 * fs_hz) / cutoff_hz));
 }
 
+export interface OneEuroParams {
+  minCutoff: number;
+  beta: number;
+  dCutoff: number;
+}
+
+/**
+ * The 1-Euro defaults, tuned for PIXEL coordinates (`beta` multiplies a speed in px/s).
+ * Applied unchanged to MediaPipe's normalized [0..1] landmarks the speed is ~1000x smaller,
+ * the adaptive cutoff never opens and the output over-smooths and lags.
+ */
+export const ONE_EURO_PX: OneEuroParams = { minCutoff: 1.4, beta: 0.04, dCutoff: 1 };
+
+/**
+ * Parameters for normalized [0..1] coordinates used as they are (about 1000 px per unit):
+ * `beta` is ~10^4 times the px one because speed in units/s is ~10^3 smaller, and the cutoff
+ * floor is raised to 3 Hz. Found by a grid search on three synthetic 60 fps tracks (0.6, 1.2
+ * and 2 Hz motion, 3 to 5 px noise at 1080 px) for the zero-phase path; it is a trade of
+ * noise against lag, not a universal optimum. Pass `frameSizePx` instead to keep
+ * `ONE_EURO_PX` and the exact px behaviour.
+ */
+export const ONE_EURO_NORM: OneEuroParams = { minCutoff: 3, beta: 400, dCutoff: 1 };
+
 /**
  * 1-Euro filter (Casiez, Roussel, Vogel 2012): an adaptive causal low-pass for the LIVE
- * preview only. It has phase lag by construction, so it is never used on the export path.
+ * preview only. It has phase lag by construction, so it is never used on the export path
+ * (offline, `filterOneEuroZeroPhase` removes the lag).
+ *
+ * Units: the defaults are for pixels. `frameSizePx` is the pixel size of one normalized unit
+ * (image width or height); when given, values are scaled by it on the way in and back on
+ * the way out, so the filter behaves exactly as if it ran on pixels of the same motion.
  */
 export class OneEuro {
   private x = 0;
@@ -100,11 +128,13 @@ export class OneEuro {
   readonly minCutoff: number;
   readonly beta: number;
   readonly dCutoff: number;
+  readonly frameSizePx: number;
 
-  constructor(minCutoff = 1.4, beta = 0.04, dCutoff = 1) {
+  constructor(minCutoff = ONE_EURO_PX.minCutoff, beta = ONE_EURO_PX.beta, dCutoff = ONE_EURO_PX.dCutoff, frameSizePx = 1) {
     this.minCutoff = minCutoff;
     this.beta = beta;
     this.dCutoff = dCutoff;
+    this.frameSizePx = frameSizePx;
   }
 
   private static alpha(cutoff: number, dt: number): number {
@@ -112,12 +142,14 @@ export class OneEuro {
     return 1 / (1 + tau / dt);
   }
 
-  filter(value: number, t_s: number): number {
+  filter(v: number, t_s: number): number {
+    const s = this.frameSizePx;
+    const value = v * s;
     if (this.t === null || t_s <= this.t) {
       this.t = t_s;
       this.x = value;
       this.dx = 0;
-      return value;
+      return v;
     }
     const dt = Math.min(t_s - this.t, 0.25);
     this.t = t_s;
@@ -125,12 +157,36 @@ export class OneEuro {
     this.dx += OneEuro.alpha(this.dCutoff, dt) * (raw - this.dx);
     const cutoff = this.minCutoff + this.beta * Math.abs(this.dx);
     this.x += OneEuro.alpha(cutoff, dt) * (value - this.x);
-    return this.x;
+    return this.x / s;
   }
 
   reset(): void {
     this.t = null;
   }
+}
+
+/** One causal 1-Euro pass over a uniformly sampled series. */
+function oneEuroPass(x: ArrayLike<number>, fs_hz: number, p: OneEuroParams, frameSizePx: number): Float64Array {
+  const f = new OneEuro(p.minCutoff, p.beta, p.dCutoff, frameSizePx);
+  const y = new Float64Array(x.length);
+  for (let i = 0; i < x.length; i++) y[i] = f.filter(x[i], i / fs_hz);
+  return y;
+}
+
+/**
+ * Offline zero-phase 1-Euro: one forward pass, then a pass over the reversed result, then
+ * reversed again, so the lag of the first pass is undone by the second. Same shape as
+ * `lowpassZeroPhase` (uniform series in, `Float64Array` of the same length out). `frameSizePx`
+ * as for `OneEuro`; `params` default to `ONE_EURO_PX` (use it with `frameSizePx` for normalized
+ * input, or `ONE_EURO_NORM` without).
+ */
+export function filterOneEuroZeroPhase(x: ArrayLike<number>, fs_hz: number, params: Partial<OneEuroParams> = {}, frameSizePx = 1): Float64Array {
+  const p = { ...ONE_EURO_PX, ...params };
+  const fwd = oneEuroPass(x, fs_hz, p, frameSizePx);
+  fwd.reverse();
+  const back = oneEuroPass(fwd, fs_hz, p, frameSizePx);
+  back.reverse();
+  return back;
 }
 
 // ---------------------------------------------------------- landmark conditioning

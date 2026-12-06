@@ -169,7 +169,9 @@ export function isolatedToolEnv(repoRoot: string, subHome?: string): Record<stri
   // POSIX AF_UNIX sun_path max is 107 bytes; Chromium appends `/org.chromium.Chromium.XXXXXX/SingletonSocket` (+45 chars).
   let pathHash = 0;
   for (let i = 0; i < repoRoot.length; i++) pathHash = (pathHash * 31 + repoRoot.charCodeAt(i)) | 0;
-  const tmp = !IS_WINDOWS && rawTmp.length > 58 ? join(tmpdir(), `sk-${Math.abs(pathHash).toString(36)}`) : rawTmp;
+  // `tools/env.sh` points TMPDIR back into the long worktree path, so fall back to `/tmp` when tmpdir() is long too.
+  const shortBase = tmpdir().length <= 40 ? tmpdir() : '/tmp';
+  const tmp = !IS_WINDOWS && rawTmp.length > 58 ? join(shortBase, `sk-${Math.abs(pathHash).toString(36)}`) : rawTmp;
   const localApp = subHome ? join(tools, subHome) : join(tools, 'localappdata');
   const appData = subHome ? join(tools, subHome) : join(tools, 'appdata');
   const xdgCache = subHome ? join(tools, subHome, 'cache') : join(tools, 'xdg-cache');

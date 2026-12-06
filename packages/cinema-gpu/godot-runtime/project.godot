@@ -14,8 +14,13 @@ gdscript/warnings/untyped_declaration=2
 
 [display]
 
+; Defaults only: moviePipe.ts stages a per-run copy with override.cfg pinning the job's WxH.
 window/size/viewport_width=1080
 window/size/viewport_height=1920
+; KWin clamps the offscreen window to the work area (e.g. 1920x1022 above the panel); "viewport"
+; stretch keeps the root viewport (what Movie Maker captures) at the job size whatever the window becomes.
+window/stretch/mode="viewport"
+window/stretch/aspect="ignore"
 window/size/borderless=true
 window/size/resizable=false
 window/size/no_focus=true

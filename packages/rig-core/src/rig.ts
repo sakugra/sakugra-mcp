@@ -253,6 +253,14 @@ export function socketXf(weapon: WeaponSpec, track: PosedRigTrack, tick: number)
   return { pos: toWorld(xf, weapon.socket.pos), rot: qMul(xf.rot, weapon.socket.rot as Quat) };
 }
 
+/** World transform of a named skeleton socket (`CF_Weapon_R`, any `extraSockets` entry) at a tick. */
+export function namedSocketXf(preset: RigPreset, track: PosedRigTrack, tick: number, name: string): BoneXf {
+  const s = preset.skeleton.sockets.find((x) => x.name === name);
+  if (!s) throw new Error(`preset ${preset.id} has no socket ${name}`);
+  const xf = boneXf(track, tick, s.bone);
+  return { pos: toWorld(xf, s.pos), rot: qMul(xf.rot, s.rot as Quat) };
+}
+
 /** Append weapon shafts (strokes), emission primitives and the weapon_tip anchor. */
 export function appendWeapon(b: FrameSceneBuilder, weapon: WeaponSpec, track: PosedRigTrack, tick: number, partId: number): void {
   const xf = socketXf(weapon, track, tick);

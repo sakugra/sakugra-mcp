@@ -3,7 +3,8 @@
  *
  * Re-skins any CinemaSceneDoc with one of the 25 STYLE_CARTRIDGES: material albedo/emission
  * from the cartridge ramp + accent, surface kind from the kernel family, and postFx uniforms
- * from the cartridge's shared `glslPreset`. Pure and deterministic; validates its output.
+ * from the cartridge's shared `glslPreset` (bloom only caps the authored value; emission energy
+ * stays authored). Pure and deterministic; validates its output.
  */
 import { CinemaSceneDoc, STYLE_CARTRIDGE_BY_ID, assertValid, type CinemaMaterialSpec } from '@sakugra/contracts';
 
@@ -36,10 +37,8 @@ export function applyCartridgeToCinemaDoc(doc: CinemaSceneDoc, cartridgeId: stri
       out.metallic = metal ? 0.92 : 0.04;
       if (!metal) delete out.anisotropy;
     }
-    if (m.emissionHex !== undefined || m.kind === 'EMISSIVE_NEON' || m.kind === 'LASER_BEAM_VOLUMETRIC') {
-      out.emissionHex = accent;
-      out.emissionEnergy = r3(clamp((m.emissionEnergy ?? 4) * (0.5 + p.bloom), 0, 64));
-    }
+    // Re-tint only: authored emissionEnergy is kept (the old `* (0.5 + bloom)` blew P3 frames out to white).
+    if (m.emissionHex !== undefined || m.kind === 'EMISSIVE_NEON' || m.kind === 'LASER_BEAM_VOLUMETRIC') out.emissionHex = accent;
     if (m.kind === 'DISPERSIVE_GLASS') out.cauchyDispersion = r3(clamp(0.01 + p.chromaticDispersion * 0.12, 0, 0.25));
     return out;
   });
@@ -52,7 +51,8 @@ export function applyCartridgeToCinemaDoc(doc: CinemaSceneDoc, cartridgeId: stri
     postFx: {
       ...doc.postFx,
       shockwaveTimes: [...doc.postFx.shockwaveTimes],
-      bloomIntensity: r3(clamp(p.bloom, 0, 2)),
+      // Cartridge bloom caps the authored bloom; it never raises it.
+      bloomIntensity: r3(Math.min(doc.postFx.bloomIntensity, clamp(p.bloom, 0, 2))),
       chromaticDispersion: r3(clamp(p.chromaticDispersion, 0, 1)),
       asciiEdgeMix: c.kernel === 'sobel_ascii_glyph' ? 0.85 : telemetry ? 0.4 : 0,
       beatGateAscii: telemetry,

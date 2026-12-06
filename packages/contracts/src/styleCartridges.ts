@@ -12,7 +12,7 @@
  * `+ - * /` and `Math.sqrt`; never `Math.sin/cos/exp/pow`.
  *
  * 3 Free Open-Core Starters (`sakugra-mcp`):
- *  - `dore_engraving` (#6), `obra_dinn_stipple` (#7), `sobel_ascii` (#11)
+ *  - `dore_engraving` (#6), `maritime_1bit_stipple` (#7), `sobel_ascii` (#11)
  * The 22 Pro Studio cartridges ship in the commercial `sakugra-pro` pack.
  */
 import { PI, TAU, atan2, exp, log, sin } from './detMath.ts';
@@ -38,7 +38,7 @@ export type DitherKernelKind =
   | 'punk_halftone'
   | 'silver_starburst'
   | 'dore_flow_hatch'
-  | 'obra_cluster_1bit'
+  | 'maritime_cluster_1bit'
   | 'linocut_chisel'
   | 'chiaroscuro_bayer'
   | 'risograph_2drum'
@@ -48,7 +48,7 @@ export type DitherKernelKind =
   | 'crt_aperture_grille'
   | 'xray_4pass'
   | 'cauchy_pbr_noir'
-  | 'ps1_rgb555_dither'
+  | 'affine_rgb555_dither'
   | 'comic_benday_dot'
   | 'sakuga_impact_strobe'
   | 'cad_blueprint_iso'
@@ -106,12 +106,12 @@ export const STYLE_CARTRIDGES: readonly StyleCartridgeSpec[] = [
   },
   {
     index: 7,
-    id: 'obra_dinn_stipple',
+    id: 'maritime_1bit_stipple',
     title: '1-Bit Maritime Stipple',
     shortCode: 'B07 // 1BIT-STIPPLE',
     group: 'B_ENGRAVING_MONOCHROME',
     tier: 'free_core',
-    kernel: 'obra_cluster_1bit',
+    kernel: 'maritime_cluster_1bit',
     paletteRamp: ['12100e', 'ebe2d0'],
     accentHex: 'ebe2d0',
     bgHex: '12100e',
@@ -132,9 +132,50 @@ export const STYLE_CARTRIDGES: readonly StyleCartridgeSpec[] = [
   },
 ] as const;
 
-export const STYLE_CARTRIDGE_BY_ID: Readonly<Record<string, StyleCartridgeSpec>> = Object.freeze(
-  Object.fromEntries(STYLE_CARTRIDGES.map((c) => [c.id, c])),
-);
+/** Pre-rename ids (saved scenes, MCP calls, receipts) -> trademark-clean canonical ids. */
+export const LEGACY_STYLE_CARTRIDGE_ID_ALIASES = {
+  obra_dinn_stipple: 'maritime_1bit_stipple',
+  ps1_affine_wobble: 'affine_vertex_wobble',
+} as const;
+
+/** Pre-rename kernel names -> canonical kernels; `evalStyleCartridgePixel` accepts both. */
+export const LEGACY_STYLE_KERNEL_ALIASES = {
+  obra_cluster_1bit: 'maritime_cluster_1bit',
+  ps1_rgb555_dither: 'affine_rgb555_dither',
+} as const;
+
+/** 25 canonical ids plus read-only legacy alias keys pointing at the same spec objects. */
+export const STYLE_CARTRIDGE_BY_ID: Readonly<Record<string, StyleCartridgeSpec>> = (() => {
+  const byId: Record<string, StyleCartridgeSpec> = Object.fromEntries(STYLE_CARTRIDGES.map((c) => [c.id, c]));
+  for (const [legacy, canonical] of Object.entries(LEGACY_STYLE_CARTRIDGE_ID_ALIASES)) byId[legacy] = byId[canonical];
+  return Object.freeze(byId);
+})();
+
+/** Canonical or legacy id -> spec; `undefined` for unknown ids (never prototype keys). */
+export function resolveStyleCartridge(idOrAlias: string): StyleCartridgeSpec | undefined {
+  return Object.hasOwn(STYLE_CARTRIDGE_BY_ID, idOrAlias) ? STYLE_CARTRIDGE_BY_ID[idOrAlias] : undefined;
+}
+
+const BANNED_REGISTRY_TOKENS = ['OBRA', 'TRINITRON', 'PS1', 'PSX', 'PLAYSTATION', 'SONY', 'SPIDER'] as const;
+
+/**
+ * Third-party trademark tokens in canonical ids, kernels, titles and short codes, as
+ * `"<id>.<field>: <TOKEN>"`. Word match after folding `_ - . /`; tokens of 5+ chars also match inside words.
+ */
+export function auditStyleCartridgeRegistryTokens(specs: readonly StyleCartridgeSpec[] = STYLE_CARTRIDGES): string[] {
+  const out: string[] = [];
+  for (const c of specs) {
+    for (const field of ['id', 'kernel', 'title', 'shortCode'] as const) {
+      const text = c[field].toUpperCase();
+      const words = ` ${text.replace(/[^A-Z0-9]+/g, ' ')} `;
+      const joined = text.replace(/[^A-Z0-9]+/g, '');
+      for (const t of BANNED_REGISTRY_TOKENS) {
+        if (words.includes(` ${t} `) || (t.length >= 5 && joined.includes(t))) out.push(`${c.id}.${field}: ${t}`);
+      }
+    }
+  }
+  return out;
+}
 
 export const STARTER_STYLE_IDS: readonly string[] = Object.freeze(
   STYLE_CARTRIDGES.filter((c) => c.tier === 'free_core').map((c) => c.id),
@@ -170,6 +211,37 @@ export interface CartridgeSurfaceSample {
   readonly constructionMask: number;
   readonly sparkMask: number;
   readonly rimMask: number;
+  /**
+   * Output px per design px (e.g. `>1` for 1080p / 3200px plates). Scales every absolute-pixel
+   * grid, cell, hatch, dither and scanline period; `undefined` or `1` is the exact default path.
+   */
+  readonly pxScale?: number;
+}
+
+/** Semantic `partId` of the focal accent part (sigil / impact star) every kernel paints in its accent. */
+export const PART_ACCENT = 4 as const;
+
+type Rgb = [number, number, number];
+const VERMILION: Rgb = [255, 59, 47];
+const CYAN: Rgb = [56, 242, 255];
+const VELLUM: Rgb = [244, 239, 230];
+
+interface ParsedCartridgeHex {
+  bg: Rgb;
+  accent: Rgb;
+  ramp: Rgb[];
+}
+
+// shortcut: keyed by spec identity, so a spec object mutated after its first pixel keeps stale colours; specs are treated as immutable.
+const HEX_CACHE = new WeakMap<StyleCartridgeSpec, ParsedCartridgeHex>();
+
+function parsedHex(c: StyleCartridgeSpec): ParsedCartridgeHex {
+  let p = HEX_CACHE.get(c);
+  if (!p) {
+    p = { bg: hexToRgbTuple(c.bgHex), accent: hexToRgbTuple(c.accentHex), ramp: c.paletteRamp.map(hexToRgbTuple) };
+    HEX_CACHE.set(c, p);
+  }
+  return p;
 }
 
 const BAYER4 = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5] as const;
@@ -197,13 +269,13 @@ function mixRgb(
   ];
 }
 
-function sampleRamp(rampHex: readonly string[], t: number): [number, number, number] {
-  if (rampHex.length === 0) return [0, 0, 0];
-  if (rampHex.length === 1) return hexToRgbTuple(rampHex[0]);
-  const u = (t < 0 ? 0 : t > 1 ? 1 : t) * (rampHex.length - 1);
-  const i0 = Math.min(rampHex.length - 2, Math.floor(u));
+function sampleRamp(ramp: readonly Rgb[], t: number): [number, number, number] {
+  if (ramp.length === 0) return [0, 0, 0];
+  if (ramp.length === 1) return [ramp[0][0], ramp[0][1], ramp[0][2]];
+  const u = (t < 0 ? 0 : t > 1 ? 1 : t) * (ramp.length - 1);
+  const i0 = Math.min(ramp.length - 2, Math.floor(u));
   const f = u - i0;
-  return mixRgb(hexToRgbTuple(rampHex[i0]), hexToRgbTuple(rampHex[i0 + 1]), f);
+  return mixRgb(ramp[i0], ramp[i0 + 1], f);
 }
 
 function detHash01(x: number, y: number, seed = 1337): number {
@@ -258,16 +330,22 @@ export function evalStyleCartridgePixel(
   cartridge: StyleCartridgeSpec,
   s: CartridgeSurfaceSample,
 ): [number, number, number, number] {
+  const k = s.pxScale;
+  if (k !== undefined && k !== 1) {
+    if (!(k > 0 && Number.isFinite(k))) throw new RangeError(`pxScale must be a finite number > 0, got ${k}`);
+    // Evaluate on the design-px lattice: every integer period (grid, cell, hatch, Bayer, scanline) stretches by k.
+    return evalStyleCartridgePixel(cartridge, { ...s, x: Math.floor(s.x / k), y: Math.floor(s.y / k), width: s.width / k, height: s.height / k, pxScale: 1 });
+  }
   const inside = s.sdf <= 0;
-  const bg = hexToRgbTuple(cartridge.bgHex);
-  const accent = hexToRgbTuple(cartridge.accentHex);
-  const vermilion: [number, number, number] = [255, 59, 47];
-  const cyan: [number, number, number] = [56, 242, 255];
-  const vellum: [number, number, number] = [244, 239, 230];
+  const { bg, accent, ramp } = parsedHex(cartridge);
+  const vermilion = VERMILION;
+  const cyan = CYAN;
+  const vellum = VELLUM;
   const bayer = BAYER4[((s.y & 3) << 2) | (s.x & 3)] / 15;
   const cluster = CLUSTER4[((s.y & 3) << 2) | (s.x & 3)] / 15;
+  const kernel: DitherKernelKind = (LEGACY_STYLE_KERNEL_ALIASES as Readonly<Record<string, DitherKernelKind>>)[cartridge.kernel] ?? cartridge.kernel;
 
-  switch (cartridge.kernel) {
+  switch (kernel) {
     case 'dore_flow_hatch': {
       // Gustave Dore Normal-Tangent Copperplate Engraving
       const paper = vellum;
@@ -278,7 +356,7 @@ export function evalStyleCartridgePixel(
         const c = mixRgb([14, 12, 11], [44, 38, 33], skyWave + s.constructionMask * 0.18);
         return [c[0], c[1], c[2], 255];
       }
-      if (s.partId === 4) {
+      if (s.partId === PART_ACCENT) {
         return [vermilion[0], vermilion[1], vermilion[2], 255];
       }
       if (s.rimMask > 0.62) {
@@ -294,7 +372,7 @@ export function evalStyleCartridgePixel(
       return [c[0], c[1], c[2], 255];
     }
 
-    case 'obra_cluster_1bit': {
+    case 'maritime_cluster_1bit': {
       const dark: [number, number, number] = [16, 14, 12];
       const light: [number, number, number] = [235, 226, 208];
       if (!inside) {
@@ -302,7 +380,7 @@ export function evalStyleCartridgePixel(
         const c = dot ? light : dark;
         return [c[0], c[1], c[2], 255];
       }
-      const lit = s.rimMask > 0.55 || s.partId === 4 || s.luma > cluster * 0.78 + 0.12;
+      const lit = s.rimMask > 0.55 || s.partId === PART_ACCENT || s.luma > cluster * 0.78 + 0.12;
       const c = lit ? light : dark;
       return [c[0], c[1], c[2], 255];
     }
@@ -318,8 +396,8 @@ export function evalStyleCartridgePixel(
         return [c[0], c[1], c[2], 255];
       }
       let slot = -1;
-      if (s.rimMask > 0.42 || s.edgeMag > 0.28 || s.partId === 4) {
-        if (s.partId === 4 || s.edgeMag > 0.62) slot = 4;
+      if (s.rimMask > 0.42 || s.edgeMag > 0.28 || s.partId === PART_ACCENT) {
+        if (s.partId === PART_ACCENT || s.edgeMag > 0.62) slot = 4;
         else if (Math.abs(s.edgeGx) > Math.abs(s.edgeGy) * 1.4) slot = 3;
         else if (Math.abs(s.edgeGy) > Math.abs(s.edgeGx) * 1.4) slot = 2;
         else slot = s.edgeGx * s.edgeGy >= 0 ? 1 : 0;
@@ -327,7 +405,7 @@ export function evalStyleCartridgePixel(
         slot = 2;
       }
       const bit = asciiGlyphBit(lx, ly, slot);
-      const glyphCol = s.partId === 4 ? vermilion : mixRgb([34, 150, 188], [220, 252, 255], s.luma);
+      const glyphCol = s.partId === PART_ACCENT ? vermilion : mixRgb([34, 150, 188], [220, 252, 255], s.luma);
       const baseFill = mixRgb([10, 14, 22], [22, 46, 66], s.luma);
       const c = bit ? glyphCol : baseFill;
       return [c[0], c[1], c[2], 255];
@@ -339,20 +417,20 @@ export function evalStyleCartridgePixel(
         const c = mixRgb(bg, accent, s.constructionMask * 0.18);
         return [c[0], c[1], c[2], 255];
       }
-      if (s.partId === 4) return [accent[0], accent[1], accent[2], 255];
+      if (s.partId === PART_ACCENT) return [accent[0], accent[1], accent[2], 255];
       let tone = s.luma;
-      if (cartridge.kernel === 'linocut_chisel') {
+      if (kernel === 'linocut_chisel') {
         const groove = (s.x + s.y) % 5 === 0 && tone > 0.25 && tone < 0.72;
         tone = groove ? 0.1 : tone;
-      } else if (cartridge.kernel === 'y2k_lcd_scan') {
+      } else if (kernel === 'y2k_lcd_scan') {
         tone = s.y % 2 === 0 ? tone * 1.08 : tone * 0.84;
-      } else if (cartridge.kernel === 'causal_datamosh') {
+      } else if (kernel === 'causal_datamosh') {
         const blockTear = ((s.y >> 3) % 7 === 0) ? 0.35 : 0;
         tone = clamp01(tone + blockTear);
       } else {
         tone = clamp01(tone + (bayer - 0.5) * 0.18);
       }
-      const c = sampleRamp(cartridge.paletteRamp, tone);
+      const c = sampleRamp(ramp, tone);
       return [c[0], c[1], c[2], 255];
     }
   }

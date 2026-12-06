@@ -8,12 +8,17 @@
 import { sha256Hex, utf8 } from './sha256.ts';
 import { SCHEMA_VERSION } from './schemas.ts';
 
+/** Asset format; must equal the path's file extension (case-insensitive). */
+export type ProvenanceAssetFormat =
+  | 'png' | 'svg' | 'mp4' | 'glb' | 'json' | 'wav'
+  | 'gif' | 'html' | 'tres' | 'jsonl' | 'm4a' | 'hex' | 'txt';
+
 export interface ProvenanceAssetEntry {
   readonly path: string;
   readonly bytes: number;
   readonly sha256: string;
   readonly dimensions?: readonly [number, number] | null;
-  readonly format: 'png' | 'svg' | 'mp4' | 'glb' | 'json' | 'wav';
+  readonly format: ProvenanceAssetFormat;
 }
 
 export interface SakugraProvenanceReceipt {
@@ -108,6 +113,11 @@ export function verifyProvenanceReceipt(
   });
   if (receipt.tree_sha256 !== expectedTree) {
     errors.push(`tree_sha256 mismatch: expected ${expectedTree}, got ${receipt.tree_sha256}`);
+  }
+
+  for (const asset of receipt.assets) {
+    const ext = /\.([^./\\]+)$/.exec(asset.path)?.[1].toLowerCase();
+    if (ext !== asset.format) errors.push(`${asset.path}: extension "${ext ?? ''}" does not match format "${asset.format}"`);
   }
 
   if (fileBytesByPath) {

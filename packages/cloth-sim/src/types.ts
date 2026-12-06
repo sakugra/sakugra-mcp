@@ -3,10 +3,20 @@
  * the contract does not carry yet travels in `ClothExt` beside the spec (the exact change
  * asked of the contract is in PROPOSED_CONTRACT_DELTA.md).
  */
-import type { ClothBake, ClothSpec } from '@sakugra/contracts';
+import type { ClothBake, ClothSpec, Vec3 } from '@sakugra/contracts';
+
+/**
+ * Where one pinned column is held, instead of `spec.anchor.bone` + `anchor.points[c]`:
+ *  - `socket`: a rig socket by name (`WorldOptions.sockets`), moving with the socket's bone; `offset` is bone-local, added to the socket point;
+ *  - `world`: a fixed world-space point; needs no rig bone at all.
+ * `spec.anchor.points` still sets the rest spacing of the columns either way.
+ */
+export type ClothPin = { socket: string; offset?: Vec3 } | { world: Vec3 };
 
 /** Phase 1 fields the frozen ClothSpec has no room for. Every field is optional. */
 export interface ClothExt {
+  /** One entry per column (`null` or missing = the spec's own anchor). Length must equal `cols`. */
+  pins?: (ClothPin | null)[];
   /** Damping ratio of the dashpot inside every spring (0 = undamped Hookean). Default 0.12. */
   spring_zeta?: number;
   /** Grid and ladder width at the last row as a ratio of the anchor width minus 1 (0.3 = 30% wider hem). */

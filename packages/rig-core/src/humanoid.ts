@@ -336,6 +336,15 @@ export interface HumanoidOptions {
   metres_per_texel?: number;
   /** Standing rest pose offsets (parent-relative), e.g. a hunch. */
   rest_pose?: Record<string, Quat>;
+  /** User-defined named sockets (a scabbard on the hip, a quiver): `pos` is bone-local metres, `rot` defaults to identity. */
+  extraSockets?: ExtraSocket[];
+}
+
+export interface ExtraSocket {
+  name: string;
+  bone: string;
+  pos: [number, number, number];
+  rot?: Quat;
 }
 
 /** A bare humanoid RigPreset: skeleton, the five welded tubes, cloth capsules. Attire is added by the cast presets. */
@@ -344,9 +353,15 @@ export function buildHumanoid(o: HumanoidOptions): RigPreset {
   if (!ramps) throw new Error(`unknown ramp spec ${o.ramp_spec}`);
   const skin = materialId(ramps, o.materials.skin);
   const d = humanoidDims(o.shape);
+  const sk = skeleton(o.id, o.shape);
+  for (const x of o.extraSockets ?? []) {
+    if (!sk.bones.some((b) => b.name === x.bone)) throw new Error(`extra socket ${x.name}: unknown bone ${x.bone}`);
+    if (sk.sockets.some((s) => s.name === x.name)) throw new Error(`extra socket ${x.name}: name already taken`);
+    sk.sockets.push({ name: x.name, bone: x.bone, pos: [x.pos[0], x.pos[1], x.pos[2]], rot: x.rot ? [x.rot[0], x.rot[1], x.rot[2], x.rot[3]] : QI });
+  }
   const preset: RigPreset = {
     id: o.id,
-    skeleton: skeleton(o.id, o.shape),
+    skeleton: sk,
     cell: [o.cell[0], o.cell[1]],
     metres_per_texel: o.metres_per_texel ?? 0.026,
     ramp_spec: o.ramp_spec,

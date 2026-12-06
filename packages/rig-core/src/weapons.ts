@@ -50,7 +50,7 @@ import {
   type Vec3,
 } from '@sakugra/contracts';
 import { PART } from './humanoid.ts';
-import { QI, qAim, rx } from './mathx.ts';
+import { QI, qAim, qFromBasis, rx } from './mathx.ts';
 import { SIDES, mapClipKeys, type Poser } from './pose.ts';
 import { boneXf, toWorld, type BoneXf } from './rig.ts';
 
@@ -621,11 +621,15 @@ export function haloXf(weapon: WeaponSpec, track: PosedRigTrack, tick: number, p
  * blades), shafts, emission primitives and the weapon_tip anchor. A halo weapon is drawn on
  * its orbit: ball, dotted chain, glow and the halo_center anchor.
  */
-export function appendWeaponEx(b: FrameSceneBuilder, weapon: WeaponSpec, track: PosedRigTrack, tick: number, draw: WeaponDraw = {}): void {
+export function appendWeaponEx(b: FrameSceneBuilder, weapon: SheathedWeapon, track: PosedRigTrack, tick: number, draw: WeaponDraw = {}): void {
   const scale = clamp(draw.scale ?? 1, 0, 1);
   const partId = draw.partId ?? PART.weapon;
   const switchBase = draw.switchBase ?? WEAPON_SWITCH_BASE;
   const base: TriAttrs = { partId, occlusionGroup: weapon.occlusion_group, materialId: 0, layerPriority: 6, partClass: PART_CLASS.weapon };
+  if (weapon.sheath) {
+    const sx = boneXf(track, tick, weapon.sheath.socket.bone);
+    appendSheathAt(b, weapon.sheath, { pos: toWorld(sx, weapon.sheath.socket.pos), rot: qMul(sx.rot, weapon.sheath.socket.rot) }, { ...base, materialId: weapon.sheath.material, layerPriority: 5 });
+  }
   if (weapon.halo) {
     const h = weapon.halo;
     const reach = clamp(draw.scale ?? 1, 0, HALO_REACH_MAX);
@@ -665,7 +669,11 @@ export function appendWeaponEx(b: FrameSceneBuilder, weapon: WeaponSpec, track: 
     if (!draw.noAnchor) b.anchorPoint(ANCHOR.weapon_tip, ball);
     return;
   }
-  const xf = weaponXf(weapon, track, tick);
+  appendWeaponBody(b, weapon, weaponXf(weapon, track, tick), draw, scale, base, switchBase);
+}
+
+/** Crystals, shafts, emission and tip anchor of a non-halo weapon in the world frame `xf` (its local origin). */
+function appendWeaponBody(b: FrameSceneBuilder, weapon: WeaponSpec, xf: BoneXf, draw: WeaponDraw, scale: number, base: TriAttrs, switchBase: number): void {
   weapon.crystals.forEach((c, ci) => {
     const at: TriAttrs = { ...base, materialId: c.material };
     if (c.kind === 'blade') {
@@ -712,6 +720,95 @@ export function appendWeaponEx(b: FrameSceneBuilder, weapon: WeaponSpec, track: 
     b.emission(EMISSION_KIND.point_glow, xf.pos, xf.pos, 1, 2.5 + 2 * scale, 0.95, e.material);
   }
   if (!draw.noAnchor) b.anchorPoint(ANCHOR.weapon_tip, vAdd(xf.pos, vScale(vSub(toWorld(xf, weapon.tip), xf.pos), Math.max(scale, 0.05))));
+}
+
+/**
+ * Append a bone-less weapon (a shuriken or kunai in flight) whose local origin sits at `at`:
+ * a BoneXf, or a 4x4 column-major world matrix (rotation and translation are read, scale is
+ * ignored: use `scale` for growth). The weapon's own socket is not used. Part ids and switch
+ * groups that are not given are taken from the ones the mesh has not used yet, so a projectile
+ * never merges with a body part or another weapon in the renderer. Returns what it used.
+ */
+export function appendWeaponAt(b: FrameSceneBuilder, weapon: WeaponSpec, at: BoneXf | ArrayLike<number>, draw: WeaponDraw = {}): { partId: number; switchBase: number } {
+  if (weapon.halo) throw new Error(`weapon ${weapon.id} is a halo and cannot be placed without a track`);
+  const xf: BoneXf = 'pos' in at ? at : { pos: [at[12], at[13], at[14]], rot: qFromBasis([at[0], at[1], at[2]], [at[4], at[5], at[6]], [at[8], at[9], at[10]]) };
+  let partId = draw.partId;
+  let switchBase = draw.switchBase;
+  if (partId === undefined || switchBase === undefined) {
+    const s = b.finish();
+    const parts = new Set<number>([...s.triPartId, ...s.strokePartId]);
+    const groups = new Set<number>([...s.triSwitchGroup, ...s.strokeSwitchGroup]);
+    if (partId === undefined) {
+      partId = PART.weapon;
+      while (parts.has(partId)) partId++;
+    }
+    if (switchBase === undefined) {
+      const span = Math.max(1, weapon.crystals.length);
+      switchBase = WEAPON_SWITCH_BASE;
+      for (let i = 0; i < span; ) {
+        if (groups.has(switchBase + i)) {
+          switchBase += i + 1;
+          i = 0;
+        } else i++;
+      }
+    }
+  }
+  const base: TriAttrs = { partId, occlusionGroup: weapon.occlusion_group, materialId: 0, layerPriority: 6, partClass: PART_CLASS.weapon };
+  appendWeaponBody(b, weapon, xf, { ...draw, noAnchor: draw.noAnchor ?? true }, clamp(draw.scale ?? 1, 0, 1), base, switchBase);
+  return { partId, switchBase };
+}
+
+// ---------------------------------------------------------------- sheath
+
+/**
+ * A scabbard: a closed tapered tube from `a` (mouth, full width) to `b` (chape, 80% width) in
+ * the frame of its own socket, which is usually on a different bone than the weapon's
+ * (hip or back). Drawn as a lit-neutral mesh with the weapon's occlusion group.
+ */
+export interface SheathSpec {
+  id: string;
+  socket: { bone: string; pos: Vec3; rot: Quat };
+  a: Vec3;
+  b: Vec3;
+  half_width_m: number;
+  half_depth_m: number;
+  /** Ring sides (default 6). */
+  sides?: number;
+  material: number;
+}
+
+/** A WeaponSpec that may carry a sheath. The contract schema has no field for it, so it lives beside the spec. */
+export type SheathedWeapon = WeaponSpec & { sheath?: SheathSpec };
+
+export function withSheath(weapon: WeaponSpec, sheath: SheathSpec): SheathedWeapon {
+  return { ...weapon, sheath };
+}
+
+function appendSheathAt(b: FrameSceneBuilder, s: SheathSpec, xf: BoneXf, at: TriAttrs): void {
+  const a = toWorld(xf, s.a);
+  const axis = vSub(toWorld(xf, s.b), a);
+  const len = vLen(axis);
+  if (len < 1e-6) return;
+  const rot = qAim(axis, qRotate(xf.rot, [0, 0, 1]));
+  const n = s.sides ?? 6;
+  const world = (p: Vec3): Vec3 => vAdd(a, qRotate(rot, p));
+  const loops: number[][] = [[1, 0], [0.8, 1]].map(([w, t]) => {
+    const loop: number[] = [];
+    for (let k = 0; k < n; k++) {
+      const th = (TAU * k) / n;
+      loop.push(b.vertex(world([s.half_width_m * w * cos(th), t * len, s.half_depth_m * w * sin(th)]), vNormalize(qRotate(rot, [cos(th) / s.half_width_m, 0, sin(th) / s.half_depth_m]))));
+    }
+    return loop;
+  });
+  const tail = b.vertex(a, vNormalize(qRotate(rot, [0, -1, 0])));
+  const tip = b.vertex(world([0, len, 0]), vNormalize(qRotate(rot, [0, 1, 0])));
+  for (let k = 0; k < n; k++) {
+    const k1 = (k + 1) % n;
+    b.triangle(tail, loops[0][k], loops[0][k1], at);
+    b.triangle(loops[0][k], loops[1][k], loops[1][k1], at);
+    b.triangle(loops[0][k], loops[1][k1], loops[0][k1], at);
+    b.triangle(loops[1][k], tip, loops[1][k1], at);
+  }
 }
 
 // ---------------------------------------------------------------- smears

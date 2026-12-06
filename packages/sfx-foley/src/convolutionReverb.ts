@@ -6,8 +6,8 @@
  * `blasted_rock_tunnel`, `open_mountain_ridge`, `vast_sanctuary`) and convolves mono/stereo buses
  * in fast `O(N log N)` overlap-add blocks.
  */
-import { Xoshiro128, cos, sin, type AcousticSpace } from '@sakugra/contracts';
-import { FOLEY_SAMPLE_RATE } from './foleyBank.ts';
+import { Xoshiro128, cos, exp, pow, sin, type AcousticSpace } from '@sakugra/contracts';
+import { FOLEY_SAMPLE_RATE } from './foleySynth.ts';
 
 export interface StereoImpulseResponse {
   space: AcousticSpace;
@@ -52,14 +52,15 @@ const SPACE_PARAMS: Record<
   },
 };
 
-const irCache = new Map<AcousticSpace, StereoImpulseResponse>();
+const irCache = new Map<string, StereoImpulseResponse>();
 
-export function getAcousticSpaceIr(space: AcousticSpace): StereoImpulseResponse {
-  const cached = irCache.get(space);
+export function getAcousticSpaceIr(space: AcousticSpace, sampleRate = FOLEY_SAMPLE_RATE): StereoImpulseResponse {
+  const key = `${space}@${sampleRate}`;
+  const cached = irCache.get(key);
   if (cached) return cached;
 
   const cfg = SPACE_PARAMS[space];
-  const sr = FOLEY_SAMPLE_RATE;
+  const sr = sampleRate;
   const len = Math.max(1024, Math.min(sr * 2, Math.floor(cfg.rt60Sec * sr)));
   const left = new Float32Array(len);
   const right = new Float32Array(len);
@@ -67,7 +68,7 @@ export function getAcousticSpaceIr(space: AcousticSpace): StereoImpulseResponse 
 
   // Early reflections (decorrelated L/R tap delays)
   for (let i = 0; i < cfg.earlyMs.length; i++) {
-    const gain = Math.pow(0.74, i) * 0.48;
+    const gain = pow(0.74, i) * 0.48;
     const idxL = Math.min(len - 1, Math.floor((cfg.earlyMs[i] / 1000) * sr));
     const idxR = Math.min(len - 1, Math.floor(((cfg.earlyMs[i] * 1.07 + 1.3) / 1000) * sr));
     left[idxL] += (i % 2 === 0 ? 1 : -1) * gain;
@@ -80,7 +81,7 @@ export function getAcousticSpaceIr(space: AcousticSpace): StereoImpulseResponse 
   let lpR = 0;
   for (let i = preSamples; i < len; i++) {
     const t = (i - preSamples) / sr;
-    const decay = Math.exp((-6.9078 * t) / cfg.rt60Sec);
+    const decay = exp((-6.9078 * t) / cfg.rt60Sec);
     // Velvet sparse pulse train (~2400 pulses/sec) for smooth metallic-free natural room decay
     const wL = rng.nextFloat() < 0.05 ? (rng.nextFloat() < 0.5 ? 1 : -1) : 0;
     const wR = rng.nextFloat() < 0.05 ? (rng.nextFloat() < 0.5 ? 1 : -1) : 0;
@@ -100,7 +101,7 @@ export function getAcousticSpaceIr(space: AcousticSpace): StereoImpulseResponse 
   }
 
   const built: StereoImpulseResponse = { space, sampleRate: sr, rt60Sec: cfg.rt60Sec, wetMix: cfg.wetMix, left, right };
-  irCache.set(space, built);
+  irCache.set(key, built);
   return built;
 }
 
@@ -191,8 +192,9 @@ export function applyStereoSpaceReverb(
   dryRight: Float32Array,
   space: AcousticSpace,
   wetOverride?: number,
+  sampleRate = FOLEY_SAMPLE_RATE,
 ): { left: Float32Array; right: Float32Array } {
-  const ir = getAcousticSpaceIr(space);
+  const ir = getAcousticSpaceIr(space, sampleRate);
   const wet = wetOverride ?? ir.wetMix;
   const dryGain = 1 - wet * 0.35;
   const monoSend = new Float32Array(dryLeft.length);

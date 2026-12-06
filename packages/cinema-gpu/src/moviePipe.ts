@@ -9,8 +9,8 @@
  *    true `60 fps` lightweight review MP4 (`360x640` / `640x360`, `-crf 24 -maxrate 1300k -bufsize 2600k`, `~5 MB/30s`).
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { closeSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CinemaSceneDoc, sha256Hex, validate, type AudioAnalysisSpec } from '@sakugra/contracts';
 import {
@@ -25,6 +25,62 @@ import { bakeCameraTrackFrames, type EvaluatedCinemaCamera } from './cameraRig.t
 
 const RUNTIME_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'godot-runtime');
 
+/**
+ * Copy the tracked runtime to `<repoRoot>/.tools/godot-cinema/<runId>` (or `runtimeDir`) with an
+ * `override.cfg` pinning the job size, so Godot's `.godot/` cache never lands in the package tree.
+ */
+function stageRuntime(repoRoot: string, runId: string, width: number, height: number, runtimeDir?: string): string {
+  const dir = runtimeDir ? resolve(runtimeDir) : join(resolve(repoRoot), '.tools', 'godot-cinema', runId);
+  mkdirSync(dir, { recursive: true });
+  cpSync(RUNTIME_DIR, dir, { recursive: true, filter: (src) => basename(src) !== '.godot' });
+  writeFileSync(
+    join(dir, 'override.cfg'),
+    [
+      '[display]',
+      '',
+      `window/size/viewport_width=${width}`,
+      `window/size/viewport_height=${height}`,
+      `window/size/window_width_override=${width}`,
+      `window/size/window_height_override=${height}`,
+      'window/stretch/mode="viewport"',
+      'window/stretch/aspect="ignore"',
+      '',
+    ].join('\n'),
+  );
+  return dir;
+}
+
+/** Width/height from a PNG IHDR chunk; throws if the bytes are not a PNG. */
+export function pngDimensions(bytes: Uint8Array): [number, number] {
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  if (bytes.byteLength < 24 || sig.some((b, i) => bytes[i] !== b) || String.fromCharCode(...bytes.subarray(12, 16)) !== 'IHDR') {
+    throw new Error('not a PNG (missing signature/IHDR)');
+  }
+  return [dv.getUint32(16), dv.getUint32(20)];
+}
+
+/** Width/height from an AVI `avih` MainAVIHeader (dwWidth/dwHeight at +32/+36 of the chunk data). */
+export function aviDimensions(path: string): [number, number] {
+  const head = Buffer.alloc(4096);
+  const fd = openSync(path, 'r');
+  let n: number;
+  try {
+    n = readSync(fd, head, 0, head.length, 0);
+  } finally {
+    closeSync(fd);
+  }
+  const at = head.subarray(0, n).indexOf('avih');
+  if (head.toString('ascii', 0, 4) !== 'RIFF' || at < 0 || at + 8 + 40 > n) throw new Error(`no AVI avih header in ${path}`);
+  return [head.readUInt32LE(at + 8 + 32), head.readUInt32LE(at + 8 + 36)];
+}
+
+function assertRenderedSize(what: string, [w, h]: [number, number], width: number, height: number): void {
+  if (w !== width || h !== height) {
+    throw new Error(`${what} rendered ${w}x${h}, but ${width}x${height} was requested (window clamp/stretch?)`);
+  }
+}
+
 export interface CinemaVulkanRenderOptions {
   doc: CinemaSceneDoc;
   outPath: string;
@@ -36,6 +92,8 @@ export interface CinemaVulkanRenderOptions {
   audio?: AudioAnalysisSpec | null;
   wavBytes?: Uint8Array | null;
   videoEncoder?: 'libx264' | 'h264_amf' | 'h264_vaapi';
+  /** Staged Godot project dir (kept); default `<repoRoot>/.tools/godot-cinema/<runId>` (removed after the run). */
+  runtimeDir?: string;
 }
 
 export interface CinemaVulkanRenderResult {
@@ -84,7 +142,8 @@ export function renderCinemaSceneVulkan(opts: CinemaVulkanRenderOptions): Cinema
   let wavBytes = opts.wavBytes ?? null;
   let audio = opts.audio ?? null;
   if (!wavBytes || !audio) {
-    const pcm = synthesizeStarterBreakcoreStereo(renderDurationSec, 48000, Math.round(opts.doc.bpm || 174));
+    // Third arg is the RNG seed, not a tempo: keep the starter loop's default seed.
+    const pcm = synthesizeStarterBreakcoreStereo(renderDurationSec, 48000);
     if (!wavBytes) wavBytes = encodeStereoWav16(pcm.left, pcm.right, pcm.sampleRate);
     if (!audio) audio = analyzeBreakcorePcm(pcm.mono, pcm.sampleRate, fps);
   }
@@ -106,6 +165,7 @@ export function renderCinemaSceneVulkan(opts: CinemaVulkanRenderOptions): Cinema
   writeFileSync(wavPath, wavBytes);
 
   const env = isolatedToolEnv(opts.repoRoot, 'godot-cinema');
+  const runtimeDir = stageRuntime(opts.repoRoot, runId, width, height, opts.runtimeDir);
 
   try {
     const t0 = performance.now();
@@ -120,7 +180,7 @@ export function renderCinemaSceneVulkan(opts: CinemaVulkanRenderOptions): Cinema
         '--position',
         '-4000,-4000',
         '--path',
-        RUNTIME_DIR,
+        runtimeDir,
         'res://cinema_stage.tscn',
         '--write-movie',
         rawAviPath,
@@ -131,7 +191,7 @@ export function renderCinemaSceneVulkan(opts: CinemaVulkanRenderOptions): Cinema
         jobJsonPath,
       ],
       {
-        cwd: RUNTIME_DIR,
+        cwd: runtimeDir,
         env,
         encoding: 'utf8',
         maxBuffer: 64 * 1024 * 1024,
@@ -145,6 +205,7 @@ export function renderCinemaSceneVulkan(opts: CinemaVulkanRenderOptions): Cinema
     if (gRun.status !== 0 || !existsSync(rawAviPath)) {
       throw new Error(`Godot Vulkan exited ${gRun.status}: ${(gRun.stderr || gRun.stdout || '').slice(0, 600)}`);
     }
+    assertRenderedSize('Godot Movie Maker AVI', aviDimensions(rawAviPath), width, height);
 
     const tEnc0 = performance.now();
     const vaapiDev = opts.videoEncoder === 'h264_vaapi' ? resolveVaapiDevice() : null;
@@ -258,6 +319,7 @@ export function renderCinemaSceneVulkan(opts: CinemaVulkanRenderOptions): Cinema
     };
   } finally {
     rmSync(workDir, { recursive: true, force: true });
+    if (!opts.runtimeDir) rmSync(runtimeDir, { recursive: true, force: true });
   }
 }
 
@@ -271,7 +333,8 @@ export function renderCinemaShotPreviewVulkan(opts: {
   width?: number;
   height?: number;
   audio?: AudioAnalysisSpec | null;
-}): { pngBytes: Uint8Array; width: number; height: number; camera: EvaluatedCinemaCamera; elapsedMs: number } {
+  runtimeDir?: string;
+}): { pngBytes: Uint8Array; width: number; height: number; camera: EvaluatedCinemaCamera; elapsedMs: number; godotLog: string } {
   const errs = validate(CinemaSceneDoc, opts.doc);
   if (errs.length > 0) throw new Error(`CinemaSceneDoc invalid: ${errs[0]}`);
 
@@ -296,6 +359,7 @@ export function renderCinemaShotPreviewVulkan(opts: {
   writeFileSync(jobJsonPath, JSON.stringify({ width, height, doc: opts.doc, cameraFrames: [f0, f0] }, null, 2) + '\n');
 
   const env = isolatedToolEnv(opts.repoRoot, 'godot-cinema');
+  const runtimeDir = stageRuntime(opts.repoRoot, runId, width, height, opts.runtimeDir);
   try {
     const t0 = performance.now();
     const gRun = spawnSync(
@@ -309,7 +373,7 @@ export function renderCinemaShotPreviewVulkan(opts: {
         '--position',
         '-4000,-4000',
         '--path',
-        RUNTIME_DIR,
+        runtimeDir,
         'res://cinema_stage.tscn',
         '--write-movie',
         pngPatternPath,
@@ -319,7 +383,7 @@ export function renderCinemaShotPreviewVulkan(opts: {
         '--job',
         jobJsonPath,
       ],
-      { cwd: RUNTIME_DIR, env, encoding: 'utf8', timeout: 60_000, windowsHide: true },
+      { cwd: runtimeDir, env, encoding: 'utf8', timeout: 60_000, windowsHide: true },
     );
     const elapsedMs = Math.round(performance.now() - t0);
     // Godot --write-movie with `.png` writes `shot00000000.png`, `shot00000001.png`!
@@ -329,14 +393,18 @@ export function renderCinemaShotPreviewVulkan(opts: {
     if (gRun.status !== 0 || !picked) {
       throw new Error(`Godot Vulkan shot preview exited ${gRun.status}: ${(gRun.stderr || gRun.stdout || '').slice(0, 500)}`);
     }
+    const pngBytes = new Uint8Array(readFileSync(picked));
+    assertRenderedSize('Godot shot preview PNG', pngDimensions(pngBytes), width, height);
     return {
-      pngBytes: new Uint8Array(readFileSync(picked)),
+      pngBytes,
       width,
       height,
       camera: f0,
       elapsedMs,
+      godotLog: gRun.stdout ?? '',
     };
   } finally {
     rmSync(workDir, { recursive: true, force: true });
+    if (!opts.runtimeDir) rmSync(runtimeDir, { recursive: true, force: true });
   }
 }

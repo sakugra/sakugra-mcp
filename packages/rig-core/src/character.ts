@@ -26,7 +26,7 @@ import { appendLoft, loftRings, measureLoft, rigIndex, type LoftOptions, type Lo
 import { PART } from './humanoid.ts';
 import { castExtras, type CastExtras } from './presets.ts';
 import { boneXf, toWorld, type BoneXf, type LimbRingTelemetry } from './rig.ts';
-import { SMEAR_SUBFRAMES, SMEAR_SWITCH_BASE, WEAPON_SWITCH_BASE, appendSmear, appendWeaponEx, haloXf, loopPhase, weaponXf } from './weapons.ts';
+import { SMEAR_SUBFRAMES, SMEAR_SWITCH_BASE, WEAPON_SWITCH_BASE, type SheathedWeapon, appendSmear, appendWeaponEx, haloXf, loopPhase, weaponXf } from './weapons.ts';
 
 const IDENT: Quat = [0, 0, 0, 1];
 
@@ -90,7 +90,7 @@ export interface CharacterOptions {
   extras?: CastExtras;
   loft?: LoftOptions;
   /** Weapons drawn through their sockets (two specs for the twin blades). */
-  weapons?: WeaponSpec[];
+  weapons?: SheathedWeapon[];
   /** Blade growth 0..1 (manifest clip); for the halo, the orbit reach (see `clipWeaponScale`). */
   weaponScale?: number;
   /** Time of this frame and loop period, for the halo orbit phase. */
@@ -106,6 +106,8 @@ export interface CharacterOptions {
   /** Leave out attire (body only). */
   bare?: boolean;
   noAnchors?: boolean;
+  /** Called with the names that could not be resolved: the preset id (no cast extras) or shell layers without params or tube. Drawing carries on without them. */
+  onMissingExtras?: (missing: string[]) => void;
 }
 
 /**
@@ -136,7 +138,7 @@ export function smearSubframes(preset: RigPreset, clip: MotionClip, weapons: Wea
 
 /** Append the body, attire, weapons, smears and anchors of a posed character. */
 export function appendCharacter(b: FrameSceneBuilder, preset: RigPreset, track: PosedRigTrack, tick: number, o: CharacterOptions = {}): void {
-  const extras = o.extras ?? castExtras(preset.id);
+  const extras = o.extras ?? castExtras(preset.id, o.onMissingExtras);
   const shade = o.bare ? undefined : attireShader(preset);
   const ringsByTube = new Map<string, LoftRingEx[]>();
   for (const tube of preset.tubes) {
@@ -146,13 +148,18 @@ export function appendCharacter(b: FrameSceneBuilder, preset: RigPreset, track: 
   }
   const mpt = preset.metres_per_texel;
   if (!o.bare) {
+    const missing: string[] = [];
     for (const layer of preset.layers) {
       if (layer.kind !== 'shell') continue;
       const tube = preset.tubes.find((t) => t.id === layer.tube);
       const params = extras.shells.find((s) => s.id === layer.id);
-      if (!tube || !params) continue;
+      if (!tube || !params) {
+        missing.push(layer.id);
+        continue;
+      }
       appendShell(b, preset, layer, params, tube, ringsByTube.get(tube.id)!, track, tick);
     }
+    if (missing.length) o.onMissingExtras?.(missing);
     for (const a of extras.attachments) appendAttachment(b, a, track, tick);
     for (const s of preset.strokes) {
       const tube = preset.tubes.find((t) => t.id === s.tube);

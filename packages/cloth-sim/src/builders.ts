@@ -11,7 +11,7 @@
  * wide, so it reads as a face when it is turned to the camera and hands off to a stroke when
  * it is edge-on.
  */
-import { ClothSpec, OCCLUSION_GROUP, PART_CLASS, assertValid, type Vec3 } from '@sakugra/contracts';
+import { ClothSpec, OCCLUSION_GROUP, PART_CLASS, assertValid, cos, sin, type Vec3 } from '@sakugra/contracts';
 import type { ClothPiece } from './types.ts';
 
 export interface ClothBuildOptions {
@@ -33,8 +33,14 @@ export interface ClothBuildOptions {
 }
 
 export interface ScarfOptions extends ClothBuildOptions {
-  /** Rungs of the left and right streamer, each 5 to 7. Default [6, 7]. */
-  rungs?: [number, number];
+  /** Rungs of the left and right streamer, each 5 to 7 (one number for both). Default [6, 7]. */
+  rungs?: number | [number, number];
+  /**
+   * Tilts each streamer's two pins into a diagonal: the pin pair is turned by this angle in the
+   * X-Y plane about its own midpoint (mirrored between the two streamers, so they fan out of
+   * the knot). The pin spacing is unchanged. Default 0 (level pins).
+   */
+  pinAngleRad?: number;
 }
 
 export interface HairOptions extends ClothBuildOptions {
@@ -63,7 +69,7 @@ function finish(spec: ClothSpec, ext: ClothPiece['ext']): ClothPiece {
 export function throatScarf(o: ScarfOptions): ClothPiece[] {
   const s = o.scale ?? 1;
   const anchor = o.anchor ?? { bone: 'Spine', pos: [0, 0.285, -0.175] as Vec3 };
-  const rungs = o.rungs ?? [6, 7];
+  const rungs = typeof o.rungs === 'number' ? [o.rungs, o.rungs] : (o.rungs ?? [6, 7]);
   for (const r of rungs) if (!(r >= 5 && r <= 7) || Math.floor(r) !== r) throw new Error('throatScarf: each streamer has 5 to 7 rungs');
   const width = 0.075 * s;
   const gap = 0.04 * s;
@@ -75,13 +81,21 @@ export function throatScarf(o: ScarfOptions): ClothPiece[] {
     const outer = side * (gap / 2 + width);
     // column 0 is always the character's right rail (-X), so both ribbons face the same way
     const xs = side > 0 ? [inner, outer] : [outer, inner];
+    const pins = xs.map((x) => [anchor.pos[0] + x, anchor.pos[1], anchor.pos[2]] as Vec3);
+    const tilt = (o.pinAngleRad ?? 0) * side;
+    if (tilt !== 0) {
+      const mx = (pins[0][0] + pins[1][0]) / 2, my = (pins[0][1] + pins[1][1]) / 2;
+      const hx = (width / 2) * cos(tilt), hy = (width / 2) * sin(tilt);
+      pins[0] = [mx - hx, my - hy, pins[0][2]];
+      pins[1] = [mx + hx, my + hy, pins[1][2]];
+    }
     return finish(
       {
         id: `${prefix}_${side > 0 ? 'l' : 'r'}`,
         topology: 'ladder',
         rows,
         cols: 2,
-        anchor: { bone: anchor.bone, points: xs.map((x) => [anchor.pos[0] + x, anchor.pos[1], anchor.pos[2]] as Vec3) },
+        anchor: { bone: anchor.bone, points: pins },
         seg_len_m: 0.07 * s,
         particle_mass: 0.02 * s * s,
         stretch_k: 600,

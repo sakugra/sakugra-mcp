@@ -49,6 +49,13 @@ func _ready() -> void:
 	var req_w: int = int(payload.get("width", get_viewport().size.x))
 	var req_h: int = int(payload.get("height", get_viewport().size.y))
 	vp_size = Vector2i(maxi(64, req_w), maxi(64, req_h))
+	var root: Window = get_tree().root
+	root.content_scale_mode = Window.CONTENT_SCALE_MODE_VIEWPORT
+	root.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_IGNORE
+	root.content_scale_size = vp_size
+	root.size = vp_size
+	if not _viewport_matches():
+		return
 	total_frames = camera_frames.size()
 	if total_frames <= 0:
 		push_error("cinema_runner: cameraFrames is empty")
@@ -57,6 +64,24 @@ func _ready() -> void:
 
 	_build_three_pass_pipeline()
 	_apply_frame(0)
+
+
+## Root viewport texture is what Movie Maker captures; Window.size is the OS window KWin may clamp.
+func _viewport_matches() -> bool:
+	var rs: Vector2i = Vector2i(get_viewport().get_texture().get_size())
+	if rs != vp_size:
+		printerr("cinema_runner: root viewport %s != job %s (window %s)" % [rs, vp_size, DisplayServer.window_get_size()])
+		get_tree().quit(2)
+		return false
+	return true
+
+
+func _material_spec(mid: String) -> Dictionary:
+	for m_var: Variant in job_doc.get("materials", []):
+		var m: Dictionary = m_var
+		if str(m.get("id", "")) == mid:
+			return m
+	return {}
 
 
 func _parse_job_arg() -> String:
@@ -486,6 +511,17 @@ func _build_three_pass_pipeline() -> void:
 			vmat.set_shader_parameter("beam_to", b_to)
 			vmat.set_shader_parameter("beam_radius", b_rad)
 			vmat.set_shader_parameter("pulse_hz", b_pulse)
+			# Authored emission drives the beam; unauthored falls back to the shader defaults.
+			var b_mat: Dictionary = _material_spec(mat_id)
+			var b_energy: float = 14.0
+			if b_mat.get("emissionEnergy") != null:
+				b_energy = float(b_mat["emissionEnergy"])
+			var b_color: Color = Color(0.22, 0.95, 1.0)
+			if b_mat.get("emissionHex") != null:
+				b_color = _hex_color(str(b_mat["emissionHex"]))
+			vmat.set_shader_parameter("beam_energy", b_energy)
+			vmat.set_shader_parameter("beam_color", b_color)
+			print("cinema_runner: beam %s energy=%.3f color=%s" % [str(n.get("id", "")), b_energy, b_color.to_html(false)])
 			beam_box.material_override = vmat
 			beam_materials.append(vmat)
 			world_root.add_child(beam_box)
@@ -671,6 +707,8 @@ func _apply_frame(idx: int) -> void:
 
 func _process(_delta: float) -> void:
 	frame_idx += 1
+	if not _viewport_matches():
+		return
 	if frame_idx >= total_frames:
 		get_tree().quit(0)
 		return

@@ -10,7 +10,7 @@
  * position-based-dynamics constraint projection with compliance, no compliance-scaled
  * multiplier of any kind, and no multiplier accumulated between iterations or steps.
  */
-import { DEG2RAD, atan2, cos, exp, sin, type ClothSpec, type PosedRigTrack } from '@sakugra/contracts';
+import { DEG2RAD, atan2, cos, exp, sin, type ClothSpec, type PosedRigTrack, type SocketSpec, type Vec3 } from '@sakugra/contracts';
 import { CONTACT_SWEPT, resolveCapsule, segmentDistance, segmentParam } from './collide.ts';
 import { buildFrameTable, frameRotate, frameToLocal, frameToWorld, planSubsteps, type FrameTable, type SubstepPlan } from './kinematics.ts';
 import type { ClothExt, ClothPiece } from './types.ts';
@@ -38,7 +38,12 @@ export interface WorldPiece {
   n: number;
   rows: number;
   cols: number;
+  /** Frame slot of `spec.anchor.bone`, or -1 when every column is pinned elsewhere (`ext.pins`). */
   anchorSlot: number;
+  /** Per column: frame slot of the bone the pin follows (-1 = fixed in the world), the pin point (bone-local, or world when -1), and the bone's name (null = world). */
+  pinSlot: Int32Array;
+  pinPoint: Float64Array;
+  pinBone: (string | null)[];
   /** Velocity kept per substep: exp(-damping * scale * h). */
   keep: number;
   dampingScale: number;
@@ -112,11 +117,45 @@ export interface ClothWorld {
   clearCounters(): void;
   /** Invariant check of the current state (frame row of substep index k). */
   audit(k: number): WorldAudit;
+  /** Pins found inside a capsule when the world was built (tick 0, or the worst tick with `checkAllTicks`). */
+  pinPenetrations: PinPenetration[];
+  /**
+   * Replace the wind of every piece, from the next substep on. A vector replaces `wind.base` and
+   * keeps each piece's own curl field; a spec replaces the whole field. Nothing else is touched
+   * (positions and velocities stay as they are), so the cloth sees a step in force, not in speed.
+   */
+  setWind(wind: Vec3 | ClothSpec['wind']): void;
+  /** `setWind` with every piece's current `base` plus `delta`. */
+  addWind(delta: Vec3): void;
+}
+
+/** A pinned particle that sits inside a collision capsule (radius plus the piece's margin). Pins are never pushed out, so it stays there. */
+export interface PinPenetration {
+  piece: string;
+  /** Index in the world arrays. */
+  particle: number;
+  column: number;
+  /** Bone the pin follows; null for a fixed world pin. */
+  pinBone: string | null;
+  capsule: string;
+  capsuleBone: string;
+  /** Signed distance from the capsule surface in cm; negative = inside. The most negative over the checked ticks. */
+  clearance_cm: number;
+  /** Base tick of that worst clearance. */
+  tick: number;
 }
 
 export interface WorldOptions {
   substeps?: number;
   ccd?: boolean;
+  /** Rig sockets that `ext.pins` entries may name. */
+  sockets?: Pick<SocketSpec, 'name' | 'bone' | 'pos'>[];
+  /** Check the pins against the capsules at every base tick, not only tick 0. */
+  checkAllTicks?: boolean;
+  /** Called once per pin penetration, before `strictPins` throws. */
+  onPinPenetration?: (w: PinPenetration) => void;
+  /** Throw when any pin sits inside a capsule. */
+  strictPins?: boolean;
 }
 
 export function asPiece(p: ClothPiece | ClothSpec): ClothPiece {
@@ -252,7 +291,23 @@ export function buildWorld(input: (ClothPiece | ClothSpec)[], track: PosedRigTra
   const plan: SubstepPlan = opts.substeps ? { ...derived, substeps: opts.substeps } : derived;
   const S = plan.substeps;
   const h = track.tick_ms / 1000 / S;
-  const frames = buildFrameTable(track, [...defs.map((d) => d.spec.anchor.bone), ...track.capsules.map((c) => c.bone)], S);
+  // Where each column is pinned: the spec's anchor bone, a rig socket's bone, or the world.
+  const sockets = new Map((opts.sockets ?? []).map((s) => [s.name, s]));
+  const pinDefs = defs.map(({ spec, ext }) => {
+    if (ext.pins && ext.pins.length !== spec.cols) throw new Error(`cloth ${spec.id}: ext.pins needs one entry per column (${spec.cols})`);
+    return spec.anchor.points.map((a, c): { bone: string | null; at: Vec3 } => {
+      const pin = ext.pins?.[c];
+      if (!pin) return { bone: spec.anchor.bone, at: a };
+      if ('world' in pin) return { bone: null, at: pin.world };
+      const s = sockets.get(pin.socket);
+      if (!s) throw new Error(`cloth ${spec.id}: unknown socket ${pin.socket}`);
+      const o = pin.offset ?? [0, 0, 0];
+      return { bone: s.bone, at: [s.pos[0] + o[0], s.pos[1] + o[1], s.pos[2] + o[2]] };
+    });
+  });
+  const pinBones: string[] = [];
+  for (const cols of pinDefs) for (const d of cols) if (d.bone !== null) pinBones.push(d.bone);
+  const frames = buildFrameTable(track, [...pinBones, ...track.capsules.map((c) => c.bone)], S);
   const caps = track.capsules.map((c) => ({ slot: frames.slot(c.bone), ax: c.a[0], ay: c.a[1], az: c.a[2], ex: c.b[0] - c.a[0], ey: c.b[1] - c.a[1], ez: c.b[2] - c.a[2], radius: c.radius }));
   const nCaps = caps.length;
 
@@ -268,7 +323,10 @@ export function buildWorld(input: (ClothPiece | ClothSpec)[], track: PosedRigTra
       n: spec.rows * spec.cols,
       rows: spec.rows,
       cols: spec.cols,
-      anchorSlot: frames.slot(spec.anchor.bone),
+      anchorSlot: pinDefs[pi].some((d) => d.bone === spec.anchor.bone) ? frames.slot(spec.anchor.bone) : -1,
+      pinSlot: Int32Array.from(pinDefs[pi].map((d) => (d.bone === null ? -1 : frames.slot(d.bone)))),
+      pinPoint: Float64Array.from(pinDefs[pi].flatMap((d) => d.at)),
+      pinBone: pinDefs[pi].map((d) => d.bone),
       keep: exp(-spec.damping * h),
       dampingScale: 1,
       hang,
@@ -307,12 +365,21 @@ export function buildWorld(input: (ClothPiece | ClothSpec)[], track: PosedRigTra
   const invH = 1 / h;
   const hh = h * h;
 
+  /** World position of column c's pin at frame row `row`, written to tmp[0..2]. */
+  const pinWorld = (p: WorldPiece, c: number, row: number): void => {
+    const a = c * 3;
+    if (p.pinSlot[c] < 0) {
+      tmp[0] = p.pinPoint[a];
+      tmp[1] = p.pinPoint[a + 1];
+      tmp[2] = p.pinPoint[a + 2];
+    } else frameToWorld(frames, row, p.pinSlot[c], p.pinPoint[a], p.pinPoint[a + 1], p.pinPoint[a + 2], tmp, 0);
+  };
+
   const pinAnchors = (row: number, movePrev: boolean): void => {
     for (const p of pieces) {
       for (let c = 0; c < p.cols; c++) {
         const o = (p.offset + c) * 3;
-        const a = p.spec.anchor.points[c];
-        frameToWorld(frames, row, p.anchorSlot, a[0], a[1], a[2], tmp, 0);
+        pinWorld(p, c, row);
         for (let d = 0; d < 3; d++) {
           prev[o + d] = movePrev ? x[o + d] : tmp[d];
           x[o + d] = tmp[d];
@@ -335,7 +402,9 @@ export function buildWorld(input: (ClothPiece | ClothSpec)[], track: PosedRigTra
     prev.set(x);
   };
 
+  let lastTick = 0;
   const sampleWind = (tick: number): void => {
+    lastTick = tick;
     for (const p of pieces) {
       const [u, v] = p.wind.circle(track.periodic ? (tick % track.n_ticks) / track.n_ticks : (tick * track.tick_ms) / track.period_ms);
       if (p.cols > 1) {
@@ -749,6 +818,51 @@ export function buildWorld(input: (ClothPiece | ClothSpec)[], track: PosedRigTra
     return out;
   };
 
+  // Wind is sampled once per base tick and held; a change re-samples at once, so it acts from
+  // the very next substep (a step in force, which Verlet turns into speed smoothly) instead of
+  // waiting for the next tick. Positions and prev are never touched.
+  const windNow = pieces.map((p) => p.spec.wind);
+  const setPieceWinds = (next: ClothSpec['wind'][]): void => {
+    pieces.forEach((p, i) => {
+      windNow[i] = next[i];
+      p.wind = makeWind(next[i]);
+    });
+    sampleWind(lastTick);
+  };
+
+  // Pins are hard clamps that nothing pushes out of a capsule, so say so when one starts inside.
+  const pinPenetrations: PinPenetration[] = [];
+  if (nCaps > 0) {
+    const worst = new Map<string, PinPenetration>();
+    const nRows = frames.periodic ? frames.n_steps : frames.n_steps + 1;
+    for (let k = 0; k < (opts.checkAllTicks ? nRows : 1); k += S) {
+      const row = frames.row(k);
+      for (const p of pieces) {
+        for (let c = 0; c < p.cols; c++) {
+          pinWorld(p, c, row);
+          for (let ci = 0; ci < nCaps; ci++) {
+            const cap = caps[ci];
+            frameToLocal(frames, row, cap.slot, tmp[0], tmp[1], tmp[2], tmp, 3);
+            const clearance = (segmentDistance(tmp[3], tmp[4], tmp[5], cap.ax, cap.ay, cap.az, cap.ex, cap.ey, cap.ez) - p.capR[ci]) * 100;
+            if (!(clearance < 0)) continue;
+            const key = `${p.offset + c}:${ci}`;
+            const seen = worst.get(key);
+            if (seen && seen.clearance_cm <= clearance) continue;
+            worst.set(key, { piece: p.spec.id, particle: p.offset + c, column: c, pinBone: p.pinBone[c], capsule: track.capsules[ci].id, capsuleBone: track.capsules[ci].bone, clearance_cm: clearance, tick: k / S });
+          }
+        }
+      }
+    }
+    for (const w of worst.values()) {
+      pinPenetrations.push(w);
+      opts.onPinPenetration?.(w);
+    }
+    if (opts.strictPins && pinPenetrations.length > 0) {
+      const w = pinPenetrations[0];
+      throw new Error(`cloth: ${pinPenetrations.length} pin(s) inside a capsule, first: ${w.piece} column ${w.column} in ${w.capsule} by ${(-w.clearance_cm).toFixed(3)} cm`);
+    }
+  }
+
   return {
     pieces,
     n: total,
@@ -778,5 +892,12 @@ export function buildWorld(input: (ClothPiece | ClothSpec)[], track: PosedRigTra
       }
     },
     audit,
+    pinPenetrations,
+    setWind(w): void {
+      setPieceWinds(windNow.map((cur) => (Array.isArray(w) ? { ...cur, base: [w[0], w[1], w[2]] as Vec3 } : w)));
+    },
+    addWind(d): void {
+      setPieceWinds(windNow.map((cur) => ({ ...cur, base: [cur.base[0] + d[0], cur.base[1] + d[1], cur.base[2] + d[2]] as Vec3 })));
+    },
   };
 }

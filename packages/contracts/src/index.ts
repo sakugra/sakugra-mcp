@@ -7,6 +7,7 @@ export * from './gif.ts';
 export * from './schema.ts';
 export * from './schemas.ts';
 export * from './camera.ts';
+export * from './safeZone.ts';
 export * from './frameScene.ts';
 export * from './palette.ts';
 export * from './palettes.ts';

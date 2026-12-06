@@ -4,7 +4,11 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./gates": "./src/gates.ts",
+    "./stripcheck": "./src/stripcheck.ts",
+    "./run": "./src/run.ts",
+    "./package.json": "./package.json"
   },
   "dependencies": {
     "@sakugra/cloth-sim": "workspace:*",
