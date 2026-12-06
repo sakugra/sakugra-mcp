@@ -95,6 +95,18 @@ function uniformFilter1d(arr: Float32Array, windowSize: number): Float32Array {
   return out;
 }
 
+/** Pitch-drop laws (Hz at seconds since onset) of the drum/impact bodies: all positive and monotonically falling. */
+export const BREAKCORE_DROP_HZ = {
+  kick: (t: number): number => 150 * exp(-t * 26) + 46,
+  snare: (t: number, pitch = 230): number => pitch * exp(-t * 12),
+  boom: (t: number): number => 95 * exp(-t * 8) + 38,
+} as const;
+
+/** Tape wow of the pads: frequency multiplier at absolute time `t` (+-4.3 cents, never accumulating). */
+export function breakcorePadWow(t: number): number {
+  return 1 + 0.0025 * sin(TAU * 0.85 * t);
+}
+
 /**
  * Deterministically synthesize the 196 BPM 3-act Atmospheric Breakcore starter track
  * (`0..4.2s` detuned tape pad + `1.48s` vessel shatter crash, `4.2..10.2s` 196 BPM chopped Amen
@@ -127,14 +139,17 @@ export function synthesizeStarterBreakcoreStereo(durationSec = 16.2, sr = 44100,
     const i1 = Math.min(n, Math.floor(endSec * sr));
     const amp = t0 >= 4.2 && t0 < 10.2 ? 0.14 : 0.24;
     const scale = (amp * 2.2) / freqs.length;
+    // Integrated phase per partial: scaling the elapsed phase by wow(t) adds f * elapsed * wow'(t) (+-137 cents after 6 s).
+    const phase = new Float64Array(freqs.length);
     for (let i = i0; i < i1; i++) {
       const t = i / sr;
       const segT = t - t0;
       const env = Math.min(1, segT / 0.25) * Math.min(1, (endSec - t) / 0.3);
-      const wow = 1 + 0.0025 * sin(TAU * 0.85 * t);
+      const wow = breakcorePadWow(t);
       let l = 0, r = 0;
       for (let k = 0; k < freqs.length; k++) {
-        const basePhase = TAU * freqs[k] * segT * wow;
+        const basePhase = phase[k];
+        phase[k] += (TAU * freqs[k] * wow) / sr;
         const s1 = sin(basePhase * 0.997 + k);
         const s2 = sin(basePhase * 1.003 - k);
         l += s1 * 0.7 + s2 * 0.3;
@@ -149,10 +164,12 @@ export function synthesizeStarterBreakcoreStereo(durationSec = 16.2, sr = 44100,
   const impIdx = Math.floor(1.48 * sr);
   if (impIdx < n) {
     const impLen = Math.min(Math.floor(0.85 * sr), n - impIdx);
+    let boomPhase = 0;
     for (let j = 0; j < impLen; j++) {
       const it = j / sr;
       const crash = gauss() * exp(-it * 6.5) * 0.55;
-      const boom = sin(TAU * (95 * exp(-it * 8.0) + 38) * it) * exp(-it * 4.2) * 0.65;
+      const boom = sin(boomPhase) * exp(-it * 4.2) * 0.65;
+      boomPhase += (TAU * BREAKCORE_DROP_HZ.boom(it)) / sr;
       mixL[impIdx + j] += crash + boom;
       mixR[impIdx + j] += crash * 0.92 + boom;
     }
@@ -170,9 +187,11 @@ export function synthesizeStarterBreakcoreStereo(durationSec = 16.2, sr = 44100,
 
     if ((s === 0 || s === 2 || s === 10) && !(bar === 3 && s >= 8)) {
       const kl = Math.min(Math.floor(0.14 * sr), n - i0);
+      let kickPhase = 0;
       for (let j = 0; j < kl; j++) {
         const kt = j / sr;
-        const kick = softTanh(sin(TAU * (150 * exp(-kt * 26) + 46) * kt) * 2.2) * exp(-kt * 14) * 0.62;
+        const kick = softTanh(sin(kickPhase) * 2.2) * exp(-kt * 14) * 0.62;
+        kickPhase += (TAU * BREAKCORE_DROP_HZ.kick(kt)) / sr;
         mixL[i0 + j] += kick;
         mixR[i0 + j] += kick;
       }
@@ -186,9 +205,11 @@ export function synthesizeStarterBreakcoreStereo(durationSec = 16.2, sr = 44100,
         const sl = Math.min(Math.floor(0.09 * sr), n - si);
         const pitch = 230 * (1 + 0.12 * sh + (bar === 3 ? 0.18 : 0));
         const pan = sh % 2 === 0 ? 0.85 : 1.15;
+        let snarePhase = 0;
         for (let j = 0; j < sl; j++) {
           const st = j / sr;
-          const body = sin(TAU * pitch * exp(-st * 12) * st) * exp(-st * 22) * 0.42;
+          const body = sin(snarePhase) * exp(-st * 22) * 0.42;
+          snarePhase += (TAU * BREAKCORE_DROP_HZ.snare(st, pitch)) / sr;
           const snap = gauss() * exp(-st * 28) * 0.48;
           mixL[si + j] += (body + snap) * pan;
           mixR[si + j] += (body + snap) * (2 - pan);

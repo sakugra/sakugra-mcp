@@ -298,24 +298,31 @@ export function encodeStereoWav16AtRate(left: Float32Array, right: Float32Array,
   return out;
 }
 
-/** Synthesized dark Reese sub-bass + kick pulse bed (the legacy default for `renderAndMasterCinemaAudio`). */
+/**
+ * Synthesized dark Reese sub-bass + kick pulse bed. Explicit opt-in only: nothing injects it into a mix any more.
+ * Everything here sits at or near the sub, so it is strictly mono (left and right are the same samples).
+ */
 export function synthesizeDarkReesePulseBed(durationSec: number, bpm: number, sampleRate: number): { left: Float32Array; right: Float32Array } {
   const n = Math.max(1, Math.floor(durationSec * sampleRate));
   const left = new Float32Array(n);
-  const right = new Float32Array(n);
   const beatSec = 60 / Math.max(40, bpm);
+  const f0 = 55.0;
+  let kickPhase = 0;
+  let prevBeat = -1;
   for (let i = 0; i < n; i++) {
     const t = i / sampleRate;
-    const beatPhase = (t % beatSec) / beatSec;
-    // Detuned dark Reese sub-bass + crisp transient pulse
-    const f0 = 55.0;
-    const reeseL = 0.45 * sin(2 * PI * f0 * t) + 0.28 * sin(2 * PI * (f0 * 1.006) * t) + 0.14 * sin(2 * PI * f0 * 2 * t);
-    const reeseR = 0.45 * sin(2 * PI * f0 * t) + 0.28 * sin(2 * PI * (f0 * 0.994) * t) + 0.14 * sin(2 * PI * f0 * 2 * t + 0.4);
-    const kick = exp(-beatPhase * 11) * sin(2 * PI * (108 * exp(-beatPhase * 7) + 44) * (beatPhase * beatSec)) * 0.55;
-    left[i] = (reeseL * 0.42 + kick) * 0.48;
-    right[i] = (reeseR * 0.42 + kick) * 0.48;
+    const beat = Math.floor(t / beatSec);
+    const beatT = t - beat * beatSec;
+    if (beat !== prevBeat) {
+      kickPhase = 0;
+      prevBeat = beat;
+    }
+    const reese = 0.45 * sin(2 * PI * f0 * t) + 0.14 * sin(2 * PI * (f0 * 1.006) * t) + 0.14 * sin(2 * PI * (f0 * 0.994) * t) + 0.14 * sin(2 * PI * f0 * 2 * t);
+    const kick = exp(-(beatT / beatSec) * 11) * sin(kickPhase) * 0.55;
+    kickPhase += (2 * PI * (108 * exp(-(beatT / beatSec) * 7) + 44)) / sampleRate;
+    left[i] = (reese * 0.42 + kick) * 0.48;
   }
-  return { left, right };
+  return { left, right: left.slice() };
 }
 
 /** A cue list to mix and master without a full `CinemaSceneDoc`. */
@@ -336,6 +343,8 @@ export interface CinemaAudioDoc {
   /** Space for cues without their own `space`; default `blasted_rock_tunnel`. */
   acousticSpace?: AcousticSpace;
   voiceoverMono?: Float32Array | null;
+  /** Lift the +-300 cent stem pitch cap (Law S4); off by default. */
+  unsafeAllowWidePitchShift?: boolean;
 }
 
 /**
@@ -365,7 +374,12 @@ export function masterCueList(doc: CinemaAudioDoc): MasteredCinemaAudio {
     const rr = rrCounters.get(cue.kind) ?? 0;
     rrCounters.set(cue.kind, rr + 1);
 
-    const rendered = synthesizeFoleyCueWithBank(cue, rr, { stemBank: doc.stemBank, timeWarp: doc.timeWarp, sampleRate: sr });
+    const rendered = synthesizeFoleyCueWithBank(cue, rr, {
+      stemBank: doc.stemBank,
+      timeWarp: doc.timeWarp,
+      sampleRate: sr,
+      unsafeAllowWidePitchShift: doc.unsafeAllowWidePitchShift,
+    });
     if (rendered.reversed) reversedCues++;
 
     const linGain = dbToLin(cue.gainDb);

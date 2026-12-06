@@ -40,6 +40,8 @@ export interface CartridgeGbuffer {
   readonly edge?: Uint8Array | Float32Array;
   /** Construction-line mask per texel (`0..255`), max-combined with the background grid, inside too. */
   readonly construction?: Uint8Array;
+  /** T3 cast-shadow mask per texel (`0` = crisp umbra, `255` = sunlit), e.g. from `renderDirectionalShadowMask`. */
+  readonly shadowMask?: Uint8Array;
 }
 
 export interface CartridgeApplyOptions {
@@ -60,6 +62,13 @@ export interface CartridgeApplyOptions {
    * build options win). `buildCartridgeSurfaceField`: a previous field to overwrite in place.
    */
   readonly field?: CartridgeSurfaceField;
+  /**
+   * Shade only the disc `|p - (cx, cy)| <= r` (or its complement with `outside`); every other texel is written
+   * transparent. For radial wipes where each side of the front reads only its own cartridge.
+   */
+  readonly region?: { readonly cx: number; readonly cy: number; readonly r: number; readonly outside?: boolean };
+  /** Per-texel mask (`width * height`): texels with `mask[k] === 0` are written transparent and never shaded. */
+  readonly mask?: Uint8Array;
 }
 
 /** Kernel part id painted in the cartridge accent colour. */
@@ -84,7 +93,7 @@ function checkGbuffer(g: CartridgeGbuffer): void {
   if (g.normalRgba && g.normalRgba.length !== n * 4) throw new Error('CartridgeGbuffer: normalRgba size mismatch');
   if (g.emissionRgba && g.emissionRgba.length !== n * 4) throw new Error('CartridgeGbuffer: emissionRgba size mismatch');
   if (g.partIds && g.partIds.length !== n) throw new Error('CartridgeGbuffer: partIds size mismatch');
-  for (const name of ['depth', 'crease', 'edge', 'construction'] as const) {
+  for (const name of ['depth', 'crease', 'edge', 'construction', 'shadowMask'] as const) {
     if (g[name] && g[name].length !== n) throw new Error(`CartridgeGbuffer: ${name} size mismatch`);
   }
 }
@@ -140,10 +149,18 @@ export interface CartridgeSurfaceField {
   readonly construction: Float64Array;
   readonly spark: Float64Array;
   readonly rim: Float64Array;
+  /** T1: unlit diffuse albedo `0..255` bytes, as `CartridgeSurfaceSample.albedo*` expects (`0` outside the silhouette). */
+  readonly albedoR: Float64Array;
+  readonly albedoG: Float64Array;
+  readonly albedoB: Float64Array;
+  /** T3: cast-shadow visibility `0..1` (`0` = umbra, `1` = sunlit; `1` everywhere without `shadowMask`). */
+  readonly shadow: Float64Array;
 }
 
-/** Kernel input; `pxScale` is Slice A's contract field (ignored by kernels that predate it). */
-type KernelSample = { -readonly [K in keyof CartridgeSurfaceSample]: CartridgeSurfaceSample[K] } & { pxScale: number };
+/** Kernel input; `pxScale` / albedo / shadow are contract fields that kernels predating them ignore. */
+type KernelSample = { -readonly [K in keyof CartridgeSurfaceSample]: CartridgeSurfaceSample[K] } & {
+  pxScale: number; albedoR: number; albedoG: number; albedoB: number; shadow: number;
+};
 
 const makeScratch = (n: number) => ({
   n, inside: new Uint8Array(n), outside: new Uint8Array(n), edgeOut: new Uint8Array(n),
@@ -156,7 +173,10 @@ let scratch = makeScratch(0);
 function newField(w: number, h: number): CartridgeSurfaceField {
   const n = w * h;
   const F = (): Float64Array => new Float64Array(n);
-  return { w, h, texelScale: 1, sdf: F(), nx: F(), ny: F(), nz: F(), luma: F(), gx: F(), gy: F(), mag: F(), part: new Int32Array(n), construction: F(), spark: F(), rim: F() };
+  return {
+    w, h, texelScale: 1, sdf: F(), nx: F(), ny: F(), nz: F(), luma: F(), gx: F(), gy: F(), mag: F(), part: new Int32Array(n), construction: F(), spark: F(), rim: F(),
+    albedoR: F(), albedoG: F(), albedoB: F(), shadow: F(),
+  };
 }
 
 /**
@@ -231,6 +251,10 @@ export function buildCartridgeSurfaceField(g: CartridgeGbuffer, opts: CartridgeA
       const o = k * 4;
       f.spark[k] = g.emissionRgba && g.emissionRgba[o + 3] > 0 ? luma601(g.emissionRgba[o], g.emissionRgba[o + 1], g.emissionRgba[o + 2]) : 0;
       const cm = g.construction ? g.construction[k] / 255 : 0;
+      f.albedoR[k] = inside[k] ? g.diffuseRgba[o] : 0;
+      f.albedoG[k] = inside[k] ? g.diffuseRgba[o + 1] : 0;
+      f.albedoB[k] = inside[k] ? g.diffuseRgba[o + 2] : 0;
+      f.shadow[k] = g.shadowMask ? g.shadowMask[k] / 255 : 1;
       if (!inside[k]) {
         f.nx[k] = 0;
         f.ny[k] = 0;
@@ -317,6 +341,7 @@ function sampleAt(f: CartridgeSurfaceField, x: number, y: number): KernelSample 
     sdf: f.sdf[k], nx: f.nx[k], ny: f.ny[k], nz: f.nz[k], luma: f.luma[k],
     edgeGx: f.gx[k], edgeGy: f.gy[k], edgeMag: f.mag[k], partId: f.part[k],
     constructionMask: f.construction[k], sparkMask: f.spark[k], rimMask: f.rim[k], pxScale: f.texelScale,
+    albedoR: f.albedoR[k], albedoG: f.albedoG[k], albedoB: f.albedoB[k], shadow: f.shadow[k],
   };
 }
 
@@ -326,15 +351,16 @@ function shadeTexel(c: StyleCartridgeSpec, s: CartridgeSurfaceSample, ground: bo
 }
 
 /** Hot loop: one reused sample object (kernels only read it) and direct channel writes. */
-function shadeField(c: StyleCartridgeSpec, f: CartridgeSurfaceField, ground: boolean, out?: Uint8Array): Image {
+function shadeField(c: StyleCartridgeSpec, f: CartridgeSurfaceField, ground: boolean, out?: Uint8Array, region?: CartridgeApplyOptions['region'], mask?: Uint8Array): Image {
   const rgba = out ?? new Uint8Array(f.w * f.h * 4);
   if (rgba.length !== f.w * f.h * 4) throw new Error(`CartridgeApplyOptions.out has ${rgba.length} bytes, need ${f.w * f.h * 4}`);
+  if (mask && mask.length !== f.w * f.h) throw new Error(`CartridgeApplyOptions.mask has ${mask.length} bytes, need ${f.w * f.h}`);
   const s = sampleAt(f, 0, 0);
-  for (let y = 0; y < f.h; y++) {
-    for (let x = 0; x < f.w; x++) {
+  const span = (y: number, xa: number, xb: number): void => {
+    for (let x = xa; x < xb; x++) {
       const k = y * f.w + x;
       const o = k * 4;
-      if (!ground && f.sdf[k] > 0) {
+      if ((mask && !mask[k]) || (!ground && f.sdf[k] > 0)) {
         rgba[o] = rgba[o + 1] = rgba[o + 2] = rgba[o + 3] = 0;
         continue;
       }
@@ -342,8 +368,24 @@ function shadeField(c: StyleCartridgeSpec, f: CartridgeSurfaceField, ground: boo
       s.sdf = f.sdf[k]; s.nx = f.nx[k]; s.ny = f.ny[k]; s.nz = f.nz[k]; s.luma = f.luma[k];
       s.edgeGx = f.gx[k]; s.edgeGy = f.gy[k]; s.edgeMag = f.mag[k]; s.partId = f.part[k];
       s.constructionMask = f.construction[k]; s.sparkMask = f.spark[k]; s.rimMask = f.rim[k];
+      s.albedoR = f.albedoR[k]; s.albedoG = f.albedoG[k]; s.albedoB = f.albedoB[k]; s.shadow = f.shadow[k];
       const p = evalStyleCartridgePixel(c, s);
       rgba[o] = p[0]; rgba[o + 1] = p[1]; rgba[o + 2] = p[2]; rgba[o + 3] = p[3];
+    }
+  };
+  const blank = (y: number, xa: number, xb: number): void => { if (xb > xa) rgba.fill(0, (y * f.w + xa) * 4, (y * f.w + xb) * 4); };
+  for (let y = 0; y < f.h; y++) {
+    if (!region) { span(y, 0, f.w); continue; }
+    // Disc chord on this row; both spans are padded 1 px so a texel on the boundary is shaded by either side.
+    const dy = y - region.cy, q = region.r * region.r - dy * dy, h = q >= 0 ? Math.sqrt(q) : -1;
+    const lo = (v: number): number => Math.min(f.w, Math.max(0, v));
+    if (region.outside) {
+      const a = h < 0 ? f.w : lo(Math.ceil(region.cx - h) + 1), b = h < 0 ? f.w : lo(Math.floor(region.cx + h) - 1);
+      if (b <= a) { span(y, 0, f.w); continue; }
+      span(y, 0, a); blank(y, a, b); span(y, b, f.w);
+    } else {
+      const a = h < 0 ? 0 : lo(Math.floor(region.cx - h) - 1), b = h < 0 ? 0 : lo(Math.ceil(region.cx + h) + 2);
+      blank(y, 0, a); span(y, a, b); blank(y, Math.max(a, b), f.w);
     }
   }
   return { width: f.w, height: f.h, rgba };
@@ -351,7 +393,7 @@ function shadeField(c: StyleCartridgeSpec, f: CartridgeSurfaceField, ground: boo
 
 export function applyStyleCartridgeToGbuffer(cartridgeId: string, gbuf: CartridgeGbuffer, opts: CartridgeApplyOptions = {}): Image {
   const c = cartridgeOrThrow(cartridgeId);
-  return shadeField(c, fieldFor(gbuf, opts), opts.ground ?? false, opts.out);
+  return shadeField(c, fieldFor(gbuf, opts), opts.ground ?? false, opts.out, opts.region, opts.mask);
 }
 
 export interface CartridgeTexelExplanation {

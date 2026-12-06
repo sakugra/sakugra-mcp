@@ -1,7 +1,7 @@
 /**
- * Declarative 25-Style Deterministic Cartridge Registry & Unified Pixel Kernel (`styleCartridges.ts`).
+ * Declarative 32-Style Deterministic Cartridge Registry & Unified Pixel Kernel (`styleCartridges.ts`).
  *
- * Implements the 25 composable Zero-AI Style Cartridges across Groups A-E:
+ * Implements the 32 composable Zero-AI Style Cartridges across Groups A-F:
  *  - Group A: Neo-Y2K, Cybersigilism & Underground Print (1..5)
  *  - Group B: Engraving, Woodcut & Monochrome (6..10)
  *  - Group C: Breakcore, Terminal & Signal Telemetry (11..15)
@@ -13,10 +13,11 @@
  *
  * 3 Free Open-Core Starters (`sakugra-mcp`):
  *  - `dore_engraving` (#6), `maritime_1bit_stipple` (#7), `sobel_ascii` (#11)
- * The 22 Pro Studio cartridges ship in the commercial `sakugra-pro` pack.
+ * The 29 Pro Studio cartridges ship in the commercial `sakugra-pro` pack.
  */
 import { PI, TAU, atan2, exp, log, sin } from './detMath.ts';
 import { smoothstep } from './vectorSdf.ts';
+import { detFbm, detHash01, evalMaterialColorPixel, needsMaterialColor } from './styleCartridgeColor.ts';
 
 function hypot(x: number, y: number): number {
   return Math.sqrt(x * x + y * y);
@@ -27,36 +28,15 @@ export type StyleCartridgeGroup =
   | 'B_ENGRAVING_MONOCHROME'
   | 'C_BREAKCORE_TELEMETRY'
   | 'D_RAYMARCH_RETRO_SAKUGA'
-  | 'E_LIMINAL_DARK_SPATIAL';
+  | 'E_LIMINAL_DARK_SPATIAL'
+  | 'F_POSTER_OPTICAL_SURREAL';
 
 export type StyleCartridgeTier = 'free_core' | 'pro_studio';
 
 export type DitherKernelKind =
-  | 'chrome_reflection'
-  | 'y2k_lcd_scan'
-  | 'phosphor_grain'
-  | 'punk_halftone'
-  | 'silver_starburst'
   | 'dore_flow_hatch'
   | 'maritime_cluster_1bit'
-  | 'linocut_chisel'
-  | 'chiaroscuro_bayer'
-  | 'risograph_2drum'
-  | 'sobel_ascii_glyph'
-  | 'quadtree_reticle'
-  | 'causal_datamosh'
-  | 'crt_aperture_grille'
-  | 'xray_4pass'
-  | 'cauchy_pbr_noir'
-  | 'affine_rgb555_dither'
-  | 'comic_benday_dot'
-  | 'sakuga_impact_strobe'
-  | 'cad_blueprint_iso'
-  | 'webcore_cutout_collage'
-  | 'liminal_jpeg_monolith'
-  | 'sfumato_mist_portal'
-  | 'chalk_tooth_biolum'
-  | 'hologram_pointcloud';
+  | 'sobel_ascii_glyph';
 
 export interface StyleCartridgeSpec {
   readonly index: number;
@@ -78,7 +58,15 @@ export interface StyleCartridgeSpec {
     readonly chromaticDispersion: number;
     readonly bloom: number;
   };
+  /** T1 (`styleCartridgeColor.ts`): unset / `single_ramp` is the exact legacy path. */
+  readonly materialColorMode?: MaterialColorMode;
+  /** `part_ramps`: `partId -> paletteRamp` override (hex, darkest -> brightest). */
+  readonly partRamps?: Readonly<Record<number, readonly string[]>>;
+  /** Mineral paper tooth strength (`0` off, `~0.2..1`). */
+  readonly paperGrain?: number;
 }
+
+export type MaterialColorMode = 'single_ramp' | 'part_ramps' | 'preserve_hue_shaded';
 
 export const SAKUGRA_BRAND_TOKENS = {
   voidObsidian: '07080c',
@@ -135,16 +123,14 @@ export const STYLE_CARTRIDGES: readonly StyleCartridgeSpec[] = [
 /** Pre-rename ids (saved scenes, MCP calls, receipts) -> trademark-clean canonical ids. */
 export const LEGACY_STYLE_CARTRIDGE_ID_ALIASES = {
   obra_dinn_stipple: 'maritime_1bit_stipple',
-  ps1_affine_wobble: 'affine_vertex_wobble',
 } as const;
 
 /** Pre-rename kernel names -> canonical kernels; `evalStyleCartridgePixel` accepts both. */
 export const LEGACY_STYLE_KERNEL_ALIASES = {
   obra_cluster_1bit: 'maritime_cluster_1bit',
-  ps1_rgb555_dither: 'affine_rgb555_dither',
 } as const;
 
-/** 25 canonical ids plus read-only legacy alias keys pointing at the same spec objects. */
+/** 32 canonical ids plus read-only legacy alias keys pointing at the same spec objects. */
 export const STYLE_CARTRIDGE_BY_ID: Readonly<Record<string, StyleCartridgeSpec>> = (() => {
   const byId: Record<string, StyleCartridgeSpec> = Object.fromEntries(STYLE_CARTRIDGES.map((c) => [c.id, c]));
   for (const [legacy, canonical] of Object.entries(LEGACY_STYLE_CARTRIDGE_ID_ALIASES)) byId[legacy] = byId[canonical];
@@ -216,6 +202,12 @@ export interface CartridgeSurfaceSample {
    * grid, cell, hatch, dither and scanline period; `undefined` or `1` is the exact default path.
    */
   readonly pxScale?: number;
+  /** T1 material base colour (`0..255` bytes) for `preserve_hue_shaded`. */
+  readonly albedoR?: number;
+  readonly albedoG?: number;
+  readonly albedoB?: number;
+  /** Cast-shadow visibility: `0` = crisp umbra, `1` / `undefined` = sunlit. */
+  readonly shadow?: number;
 }
 
 /** Semantic `partId` of the focal accent part (sigil / impact star) every kernel paints in its accent. */
@@ -278,36 +270,6 @@ function sampleRamp(ramp: readonly Rgb[], t: number): [number, number, number] {
   return mixRgb(ramp[i0], ramp[i0 + 1], f);
 }
 
-function detHash01(x: number, y: number, seed = 1337): number {
-  let h = (Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263) + Math.imul(seed | 0, 1442695041)) | 0;
-  h = Math.imul(h ^ (h >>> 13), 1274126177);
-  h = h ^ (h >>> 16);
-  return (h >>> 0) / 4294967295;
-}
-
-/** Deterministic 3-octave value-noise FBM in `[0..1]` (smoothstepped lattice of `detHash01`). */
-function detFbm(x: number, y: number, seed: number): number {
-  let sum = 0;
-  let amp = 0.5;
-  let cell = 16;
-  for (let o = 0; o < 3; o++) {
-    const gx = Math.floor(x / cell);
-    const gy = Math.floor(y / cell);
-    const fx = x / cell - gx;
-    const fy = y / cell - gy;
-    const u = fx * fx * (3 - 2 * fx);
-    const v = fy * fy * (3 - 2 * fy);
-    const a = detHash01(gx, gy, seed + o);
-    const b = detHash01(gx + 1, gy, seed + o);
-    const c = detHash01(gx, gy + 1, seed + o);
-    const d = detHash01(gx + 1, gy + 1, seed + o);
-    sum += amp * (a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v);
-    amp *= 0.5;
-    cell /= 2;
-  }
-  return sum / 0.875;
-}
-
 function asciiGlyphBit(lx: number, ly: number, slot: number): number {
   // 8x8 procedural edge-directed glyph mask (`[+]`=4, `|`=3, `-`=2, `/`=1, `\`=0, `.`=-1)
   if (slot === 4) {
@@ -323,7 +285,7 @@ function asciiGlyphBit(lx: number, ly: number, slot: number): number {
 }
 
 /**
- * Evaluate a single pixel `(x, y)` through any of the 25 declarative `StyleCartridgeSpec` kernels.
+ * Evaluate a single pixel `(x, y)` through any of the 32 declarative `StyleCartridgeSpec` kernels.
  * Deterministic across Node, Browser Workers, and Linux/Windows architectures.
  */
 export function evalStyleCartridgePixel(
@@ -336,6 +298,7 @@ export function evalStyleCartridgePixel(
     // Evaluate on the design-px lattice: every integer period (grid, cell, hatch, Bayer, scanline) stretches by k.
     return evalStyleCartridgePixel(cartridge, { ...s, x: Math.floor(s.x / k), y: Math.floor(s.y / k), width: s.width / k, height: s.height / k, pxScale: 1 });
   }
+  if (needsMaterialColor(cartridge, s)) return evalMaterialColorPixel(cartridge, s, evalStyleCartridgePixel);
   const inside = s.sdf <= 0;
   const { bg, accent, ramp } = parsedHex(cartridge);
   const vermilion = VERMILION;
@@ -412,24 +375,13 @@ export function evalStyleCartridgePixel(
     }
 
     default: {
-      // Shared ramp quantizer for y2k_lcd_scan / linocut_chisel / causal_datamosh (Bayer only as a safety net)
+      // Shared Bayer ramp quantizer (safety net for unknown kernels)
       if (!inside) {
         const c = mixRgb(bg, accent, s.constructionMask * 0.18);
         return [c[0], c[1], c[2], 255];
       }
       if (s.partId === PART_ACCENT) return [accent[0], accent[1], accent[2], 255];
-      let tone = s.luma;
-      if (kernel === 'linocut_chisel') {
-        const groove = (s.x + s.y) % 5 === 0 && tone > 0.25 && tone < 0.72;
-        tone = groove ? 0.1 : tone;
-      } else if (kernel === 'y2k_lcd_scan') {
-        tone = s.y % 2 === 0 ? tone * 1.08 : tone * 0.84;
-      } else if (kernel === 'causal_datamosh') {
-        const blockTear = ((s.y >> 3) % 7 === 0) ? 0.35 : 0;
-        tone = clamp01(tone + blockTear);
-      } else {
-        tone = clamp01(tone + (bayer - 0.5) * 0.18);
-      }
+      const tone = clamp01(s.luma + (bayer - 0.5) * 0.18);
       const c = sampleRamp(ramp, tone);
       return [c[0], c[1], c[2], 255];
     }

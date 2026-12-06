@@ -9,7 +9,7 @@
 import { CinemaSceneDoc, STYLE_CARTRIDGE_BY_ID, assertValid, type CinemaMaterialSpec } from '@sakugra/contracts';
 
 /** Kernels whose look is a polished metal lobe; everything else reads as matte print/ink. */
-const METAL_KERNELS = new Set(['chrome_reflection', 'silver_starburst', 'cauchy_pbr_noir']);
+const METAL_KERNELS = new Set<string>();
 /** Material kinds that drive geometry/volume behaviour and must keep their kind. */
 const FUNCTIONAL_KINDS = new Set<CinemaMaterialSpec['kind']>(['DISPERSIVE_GLASS', 'VOLUMETRIC_FOG_VOLUME', 'LASER_BEAM_VOLUMETRIC', 'EMISSIVE_NEON']);
 

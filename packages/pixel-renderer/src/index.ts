@@ -13,3 +13,6 @@ export * from './portrait.ts';
 export * from './diagnostics.ts';
 export * from './cartridgeBridge.ts';
 export * from './seamCheck.ts';
+export * from './spatialOptics.ts';
+export * from './shadowMask.ts';
+export * from './contourReveal.ts';

@@ -2,3 +2,4 @@
 export * from './foleySynth.ts';
 export * from './convolutionReverb.ts';
 export * from './cinemaMixer.ts';
+export * from './musicality.ts';
