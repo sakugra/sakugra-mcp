@@ -9,9 +9,16 @@
  */
 import type { CartridgeSurfaceSample, StyleCartridgeSpec } from './styleCartridges.ts';
 
-type Rgba = [number, number, number, number];
 type Rgb = [number, number, number];
-export type CartridgeKernelEval = (spec: StyleCartridgeSpec, s: CartridgeSurfaceSample) => Rgba;
+
+/**
+ * Zero-allocation kernel result register: every cartridge kernel writes its raw (unclamped)
+ * `[r, g, b, a]` here, so the tuple and `...Into` entry points read back the exact same numbers.
+ */
+export const CARTRIDGE_PX = new Float64Array(4);
+
+/** A kernel core that writes `CARTRIDGE_PX` for an already pxScale/T1-routed sample. */
+export type CartridgeKernelInto = (spec: StyleCartridgeSpec, s: CartridgeSurfaceSample) => void;
 
 const PART_ACCENT = 4;
 
@@ -54,51 +61,55 @@ export function needsMaterialColor(spec: StyleCartridgeSpec, s: CartridgeSurface
   );
 }
 
-// shortcut: derived specs keyed by spec identity (same immutability contract as the hex cache).
-const PLAIN_CACHE = new WeakMap<StyleCartridgeSpec, StyleCartridgeSpec>();
-const PART_CACHE = new WeakMap<StyleCartridgeSpec, Map<number, StyleCartridgeSpec>>();
-const UMBRA_CACHE = new WeakMap<StyleCartridgeSpec, Rgb>();
+/** Per-spec T1 state, parsed once (hex never re-parsed per pixel). */
+interface T1Spec {
+  /** Spec with every T1 field stripped, so the kernel call below never re-enters this module. */
+  readonly plain: StyleCartridgeSpec;
+  readonly parts: Map<number, StyleCartridgeSpec>;
+  /** Deep umbra: darkest ramp stop pulled 30% toward a cool slate-indigo shadow tint. */
+  readonly umbra: Rgb;
+  readonly accent: Rgb;
+  readonly ramp: readonly Rgb[];
+}
+
+// shortcut: keyed by spec identity (same immutability contract as the `styleCartridges.ts` hex cache).
+const T1_CACHE = new WeakMap<StyleCartridgeSpec, T1Spec>();
+let t1LastSpec: StyleCartridgeSpec | undefined;
+let t1Last: T1Spec | undefined;
 
 const T1_OFF = { materialColorMode: undefined, partRamps: undefined, paperGrain: undefined } as const;
-
-/** Spec with every T1 field stripped, so the kernel call below never re-enters this module. */
-function plainSpec(spec: StyleCartridgeSpec): StyleCartridgeSpec {
-  let p = PLAIN_CACHE.get(spec);
-  if (!p) {
-    p = { ...spec, ...T1_OFF };
-    PLAIN_CACHE.set(spec, p);
-  }
-  return p;
-}
-
-function partSpec(spec: StyleCartridgeSpec, partId: number, ramp: readonly string[]): StyleCartridgeSpec {
-  let m = PART_CACHE.get(spec);
-  if (!m) {
-    m = new Map();
-    PART_CACHE.set(spec, m);
-  }
-  let p = m.get(partId);
-  if (!p) {
-    p = { ...spec, ...T1_OFF, paletteRamp: ramp };
-    m.set(partId, p);
-  }
-  return p;
-}
 
 function hexRgb(hex: string): Rgb {
   const c = hex.replace(/^#/, '');
   return [Number.parseInt(c.slice(0, 2), 16) || 0, Number.parseInt(c.slice(2, 4), 16) || 0, Number.parseInt(c.slice(4, 6), 16) || 0];
 }
 
-/** Deep umbra: darkest ramp stop pulled 30% toward a cool slate-indigo shadow tint. */
-function umbraOf(spec: StyleCartridgeSpec): Rgb {
-  let u = UMBRA_CACHE.get(spec);
-  if (!u) {
+function t1Of(spec: StyleCartridgeSpec): T1Spec {
+  if (spec === t1LastSpec) return t1Last!;
+  let t = T1_CACHE.get(spec);
+  if (!t) {
     const d = hexRgb(spec.paletteRamp[0] ?? spec.bgHex);
-    u = [d[0] * 0.7 + 14 * 0.3, d[1] * 0.7 + 18 * 0.3, d[2] * 0.7 + 36 * 0.3];
-    UMBRA_CACHE.set(spec, u);
+    t = {
+      plain: { ...spec, ...T1_OFF },
+      parts: new Map(),
+      umbra: [d[0] * 0.7 + 14 * 0.3, d[1] * 0.7 + 18 * 0.3, d[2] * 0.7 + 36 * 0.3],
+      accent: hexRgb(spec.accentHex),
+      ramp: spec.paletteRamp.map(hexRgb),
+    };
+    T1_CACHE.set(spec, t);
   }
-  return u;
+  t1LastSpec = spec;
+  t1Last = t;
+  return t;
+}
+
+function partSpec(spec: StyleCartridgeSpec, t: T1Spec, partId: number, ramp: readonly string[]): StyleCartridgeSpec {
+  let p = t.parts.get(partId);
+  if (!p) {
+    p = { ...spec, ...T1_OFF, paletteRamp: ramp };
+    t.parts.set(partId, p);
+  }
+  return p;
 }
 
 function clamp01(v: number): number {
@@ -114,55 +125,58 @@ function lum(r: number, g: number, b: number): number {
 }
 
 /** Ramp luminance at `t` (matches `sampleRamp` lerp, pre-rounding) — the kernel's untextured tone. */
-function rampLum(spec: StyleCartridgeSpec, t: number): number {
-  const ramp = spec.paletteRamp;
+function rampLum(ramp: readonly Rgb[], t: number): number {
   if (ramp.length === 0) return 0;
   const u = clamp01(t) * (ramp.length - 1);
   const i0 = Math.min(Math.max(0, ramp.length - 2), Math.floor(u));
-  const a = hexRgb(ramp[i0]);
-  const b = hexRgb(ramp[Math.min(ramp.length - 1, i0 + 1)]);
+  const a = ramp[i0];
+  const b = ramp[Math.min(ramp.length - 1, i0 + 1)];
   const f = u - i0;
   return lum(a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f);
 }
 
 /**
- * Albedo (`0..255` bytes, like asset-vault `SceneMesh.albedo`) shaded by lit tone, edge ink and the
- * kernel's own texture (its luminance deviation from the plain ramp tone: hatch, dither, grain).
+ * T1 pixel into `CARTRIDGE_PX`: kernel (per-part ramp / plain) -> optional albedo hue preservation
+ * (albedo `0..255` bytes shaded by lit tone, edge ink and the kernel's own texture) -> cast-shadow
+ * umbra -> mineral paper tooth. Always clamped bytes with alpha 255.
+ *
+ * `s` reaches the kernel as-is: kernel cores never read `shadow` / `pxScale`, so this matches the
+ * shadow-stripped copy the T1 path used to allocate per pixel, bit for bit.
  */
-function preserveHue(spec: StyleCartridgeSpec, s: CartridgeSurfaceSample, kernelPx: Rgba): Rgb {
-  if (s.partId === PART_ACCENT) return hexRgb(spec.accentHex);
-  const kl = lum(kernelPx[0], kernelPx[1], kernelPx[2]);
-  const tex = Math.min(1.25, Math.max(0.55, 1 + (kl - rampLum(spec, s.luma)) * 0.9));
-  const ink = 1 - 0.7 * clamp01(s.edgeMag);
-  const lit = (0.16 + 0.84 * clamp01(s.luma)) * tex * ink;
-  const spec01 = clamp01((s.luma - 0.88) * 4) * 0.35;
-  const r = s.albedoR as number;
-  const g = s.albedoG as number;
-  const b = s.albedoB as number;
-  return [r * lit + (255 - r * lit) * spec01, g * lit + (255 - g * lit) * spec01, b * lit + (255 - b * lit) * spec01];
-}
-
-/**
- * T1 pixel: kernel (per-part ramp / plain) -> optional albedo hue preservation -> cast-shadow umbra
- * -> mineral paper tooth. Always returns clamped bytes with alpha 255.
- */
-export function evalMaterialColorPixel(spec: StyleCartridgeSpec, s: CartridgeSurfaceSample, kernel: CartridgeKernelEval): Rgba {
+export function evalMaterialColorInto(spec: StyleCartridgeSpec, s: CartridgeSurfaceSample, kernel: CartridgeKernelInto): void {
+  const t = t1Of(spec);
   const shadow = s.shadow === undefined ? 1 : clamp01(s.shadow);
-  const s0: CartridgeSurfaceSample = s.shadow === undefined ? s : { ...s, shadow: undefined };
   const mode = spec.materialColorMode ?? 'single_ramp';
   const partRamp = mode === 'part_ramps' && s.partId > 0 ? spec.partRamps?.[s.partId] : undefined;
-  const px = partRamp && partRamp.length > 0 ? kernel(partSpec(spec, s.partId, partRamp), s0) : kernel(plainSpec(spec), s0);
+  kernel(partRamp && partRamp.length > 0 ? partSpec(spec, t, s.partId, partRamp) : t.plain, s);
+  const px = CARTRIDGE_PX;
   let r = px[0];
   let g = px[1];
   let b = px[2];
 
   if (mode === 'preserve_hue_shaded' && s.sdf <= 0 && s.albedoR !== undefined && s.albedoG !== undefined && s.albedoB !== undefined) {
-    [r, g, b] = preserveHue(spec, s, px);
+    if (s.partId === PART_ACCENT) {
+      r = t.accent[0];
+      g = t.accent[1];
+      b = t.accent[2];
+    } else {
+      const kl = lum(r, g, b);
+      const tex = Math.min(1.25, Math.max(0.55, 1 + (kl - rampLum(t.ramp, s.luma)) * 0.9));
+      const ink = 1 - 0.7 * clamp01(s.edgeMag);
+      const lit = (0.16 + 0.84 * clamp01(s.luma)) * tex * ink;
+      const spec01 = clamp01((s.luma - 0.88) * 4) * 0.35;
+      const ar = s.albedoR;
+      const ag = s.albedoG;
+      const ab = s.albedoB;
+      r = ar * lit + (255 - ar * lit) * spec01;
+      g = ag * lit + (255 - ag * lit) * spec01;
+      b = ab * lit + (255 - ab * lit) * spec01;
+    }
   }
 
   if (shadow < 1) {
     const k = (1 - shadow) * 0.85;
-    const u = umbraOf(spec);
+    const u = t.umbra;
     r += (u[0] - r) * k;
     g += (u[1] - g) * k;
     b += (u[2] - b) * k;
@@ -181,5 +195,8 @@ export function evalMaterialColorPixel(spec: StyleCartridgeSpec, s: CartridgeSur
     b += d * 0.9;
   }
 
-  return [byte(r), byte(g), byte(b), 255];
+  px[0] = byte(r);
+  px[1] = byte(g);
+  px[2] = byte(b);
+  px[3] = 255;
 }

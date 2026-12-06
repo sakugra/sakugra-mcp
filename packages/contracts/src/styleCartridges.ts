@@ -1,7 +1,7 @@
 /**
- * Declarative 32-Style Deterministic Cartridge Registry & Unified Pixel Kernel (`styleCartridges.ts`).
+ * Declarative 33-Style Deterministic Cartridge Registry & Unified Pixel Kernel (`styleCartridges.ts`).
  *
- * Implements the 32 composable Zero-AI Style Cartridges across Groups A-F:
+ * Implements the 33 composable Zero-AI Style Cartridges across Groups A-F:
  *  - Group A: Neo-Y2K, Cybersigilism & Underground Print (1..5)
  *  - Group B: Engraving, Woodcut & Monochrome (6..10)
  *  - Group C: Breakcore, Terminal & Signal Telemetry (11..15)
@@ -13,11 +13,17 @@
  *
  * 3 Free Open-Core Starters (`sakugra-mcp`):
  *  - `dore_engraving` (#6), `maritime_1bit_stipple` (#7), `sobel_ascii` (#11)
- * The 29 Pro Studio cartridges ship in the commercial `sakugra-pro` pack.
+ * The 30 Pro Studio cartridges ship in the commercial `sakugra-pro` pack.
  */
-import { PI, TAU, atan2, exp, log, sin } from './detMath.ts';
-import { smoothstep } from './vectorSdf.ts';
-import { detFbm, detHash01, evalMaterialColorPixel, needsMaterialColor } from './styleCartridgeColor.ts';
+import * as detMath from './detMath.ts';
+import * as vectorSdf from './vectorSdf.ts';
+import * as cartridgeColor from './styleCartridgeColor.ts';
+
+// Module runners (vitest, vite SSR) compile every imported-binding read into a namespace getter call;
+// the kernels read these once per texel, so they are pinned to module locals at load.
+const { PI, TAU, atan2, exp, log, sin } = detMath;
+const { smoothstep } = vectorSdf;
+const { CARTRIDGE_PX, detFbm, detHash01, evalMaterialColorInto, needsMaterialColor } = cartridgeColor;
 
 function hypot(x: number, y: number): number {
   return Math.sqrt(x * x + y * y);
@@ -130,7 +136,7 @@ export const LEGACY_STYLE_KERNEL_ALIASES = {
   obra_cluster_1bit: 'maritime_cluster_1bit',
 } as const;
 
-/** 32 canonical ids plus read-only legacy alias keys pointing at the same spec objects. */
+/** 33 canonical ids plus read-only legacy alias keys pointing at the same spec objects. */
 export const STYLE_CARTRIDGE_BY_ID: Readonly<Record<string, StyleCartridgeSpec>> = (() => {
   const byId: Record<string, StyleCartridgeSpec> = Object.fromEntries(STYLE_CARTRIDGES.map((c) => [c.id, c]));
   for (const [legacy, canonical] of Object.entries(LEGACY_STYLE_CARTRIDGE_ID_ALIASES)) byId[legacy] = byId[canonical];
@@ -214,25 +220,35 @@ export interface CartridgeSurfaceSample {
 export const PART_ACCENT = 4 as const;
 
 type Rgb = [number, number, number];
+type RgbIn = readonly number[];
 const VERMILION: Rgb = [255, 59, 47];
 const CYAN: Rgb = [56, 242, 255];
 const VELLUM: Rgb = [244, 239, 230];
 
 interface ParsedCartridgeHex {
-  bg: Rgb;
-  accent: Rgb;
-  ramp: Rgb[];
+  readonly bg: Rgb;
+  readonly accent: Rgb;
+  readonly ramp: Rgb[];
+  /** Canonical kernel (legacy aliases resolved once per spec). */
+  readonly kernel: DitherKernelKind;
 }
 
 // shortcut: keyed by spec identity, so a spec object mutated after its first pixel keeps stale colours; specs are treated as immutable.
 const HEX_CACHE = new WeakMap<StyleCartridgeSpec, ParsedCartridgeHex>();
+// One-entry memo in front of the WeakMap: a scanline shades thousands of pixels with the same spec.
+let hexLastSpec: StyleCartridgeSpec | undefined;
+let hexLast: ParsedCartridgeHex | undefined;
 
 function parsedHex(c: StyleCartridgeSpec): ParsedCartridgeHex {
+  if (c === hexLastSpec) return hexLast!;
   let p = HEX_CACHE.get(c);
   if (!p) {
-    p = { bg: hexToRgbTuple(c.bgHex), accent: hexToRgbTuple(c.accentHex), ramp: c.paletteRamp.map(hexToRgbTuple) };
+    const kernel = (LEGACY_STYLE_KERNEL_ALIASES as Readonly<Record<string, DitherKernelKind>>)[c.kernel] ?? c.kernel;
+    p = { bg: hexToRgbTuple(c.bgHex), accent: hexToRgbTuple(c.accentHex), ramp: c.paletteRamp.map(hexToRgbTuple), kernel };
     HEX_CACHE.set(c, p);
   }
+  hexLastSpec = c;
+  hexLast = p;
   return p;
 }
 
@@ -248,26 +264,57 @@ export function hexToRgbTuple(hex: string): [number, number, number] {
   ];
 }
 
-function mixRgb(
-  a: readonly [number, number, number],
-  b: readonly [number, number, number],
-  t: number,
-): [number, number, number] {
-  const u = t < 0 ? 0 : t > 1 ? 1 : t;
-  return [
-    Math.round(a[0] + (b[0] - a[0]) * u),
-    Math.round(a[1] + (b[1] - a[1]) * u),
-    Math.round(a[2] + (b[2] - a[2]) * u),
-  ];
+// Scratch colour register for intermediate mixes (kernels are synchronous; never escapes a call).
+const C0: Rgb = [0, 0, 0];
+
+/** Write the kernel result register (`CARTRIDGE_PX`). */
+function px(r: number, g: number, b: number): void {
+  const p = CARTRIDGE_PX;
+  p[0] = r;
+  p[1] = g;
+  p[2] = b;
+  p[3] = 255;
 }
 
-function sampleRamp(ramp: readonly Rgb[], t: number): [number, number, number] {
-  if (ramp.length === 0) return [0, 0, 0];
-  if (ramp.length === 1) return [ramp[0][0], ramp[0][1], ramp[0][2]];
+function pxRgb(c: RgbIn): void {
+  px(c[0], c[1], c[2]);
+}
+
+/** `d = round(a + (b - a) * clamp01(t))` per channel; `d` may alias `a` or `b` (channels are independent). */
+function mixTo(d: Rgb, a: RgbIn, b: RgbIn, t: number): Rgb {
+  const u = t < 0 ? 0 : t > 1 ? 1 : t;
+  d[0] = Math.round(a[0] + (b[0] - a[0]) * u);
+  d[1] = Math.round(a[1] + (b[1] - a[1]) * u);
+  d[2] = Math.round(a[2] + (b[2] - a[2]) * u);
+  return d;
+}
+
+/** `mixTo` with scalar endpoints (no per-pixel colour literals). */
+function mix6To(d: Rgb, ar: number, ag: number, ab: number, br: number, bg: number, bb: number, t: number): Rgb {
+  const u = t < 0 ? 0 : t > 1 ? 1 : t;
+  d[0] = Math.round(ar + (br - ar) * u);
+  d[1] = Math.round(ag + (bg - ag) * u);
+  d[2] = Math.round(ab + (bb - ab) * u);
+  return d;
+}
+
+function rampTo(d: Rgb, ramp: readonly Rgb[], t: number): Rgb {
+  if (ramp.length === 0) {
+    d[0] = 0;
+    d[1] = 0;
+    d[2] = 0;
+    return d;
+  }
+  if (ramp.length === 1) {
+    d[0] = ramp[0][0];
+    d[1] = ramp[0][1];
+    d[2] = ramp[0][2];
+    return d;
+  }
   const u = (t < 0 ? 0 : t > 1 ? 1 : t) * (ramp.length - 1);
   const i0 = Math.min(ramp.length - 2, Math.floor(u));
   const f = u - i0;
-  return mixRgb(ramp[i0], ramp[i0 + 1], f);
+  return mixTo(d, ramp[i0], ramp[i0 + 1], f);
 }
 
 function asciiGlyphBit(lx: number, ly: number, slot: number): number {
@@ -284,68 +331,128 @@ function asciiGlyphBit(lx: number, ly: number, slot: number): number {
   return (lx === 3 || lx === 4) && (ly === 3 || ly === 4) ? 1 : 0;
 }
 
+// `round(sin(x * 0.03) * 1.5)` depends on the column only: memoised per integer x (same detMath value, in -2..2).
+let skyRow = new Int8Array(0);
+
+function skyRowOffset(x: number): number {
+  if (!(x >= 0 && x < 65536 && Math.floor(x) === x)) return Math.round(sin(x * 0.03) * 1.5);
+  if (x >= skyRow.length) {
+    const next = new Int8Array(Math.max(x + 1, skyRow.length * 2, 256));
+    for (let i = 0; i < next.length; i++) next[i] = Math.round(sin(i * 0.03) * 1.5);
+    skyRow = next;
+  }
+  return skyRow[x];
+}
+
+type MutableSample ={ -readonly [K in keyof CartridgeSurfaceSample]: CartridgeSurfaceSample[K] };
+// Scratch sample for the `pxScale` design-px lattice (one per call, never nested).
+const SCALED: MutableSample = {
+  x: 0, y: 0, width: 0, height: 0, sdf: 0, nx: 0, ny: 0, nz: 1, luma: 0, edgeGx: 0, edgeGy: 0, edgeMag: 0, partId: 0,
+  constructionMask: 0, sparkMask: 0, rimMask: 0, pxScale: 1, albedoR: undefined, albedoG: undefined, albedoB: undefined, shadow: undefined,
+};
+
+/** Route pxScale + T1, then run the kernel; the raw result lands in `CARTRIDGE_PX`. */
+function evalCartridgeCore(cartridge: StyleCartridgeSpec, s: CartridgeSurfaceSample): void {
+  const k = s.pxScale;
+  if (k !== undefined && k !== 1) {
+    if (!(k > 0 && Number.isFinite(k))) throw new RangeError(`pxScale must be a finite number > 0, got ${k}`);
+    // Evaluate on the design-px lattice: every integer period (grid, cell, hatch, Bayer, scanline) stretches by k.
+    const t = SCALED;
+    t.x = Math.floor(s.x / k);
+    t.y = Math.floor(s.y / k);
+    t.width = s.width / k;
+    t.height = s.height / k;
+    t.sdf = s.sdf;
+    t.nx = s.nx;
+    t.ny = s.ny;
+    t.nz = s.nz;
+    t.luma = s.luma;
+    t.edgeGx = s.edgeGx;
+    t.edgeGy = s.edgeGy;
+    t.edgeMag = s.edgeMag;
+    t.partId = s.partId;
+    t.constructionMask = s.constructionMask;
+    t.sparkMask = s.sparkMask;
+    t.rimMask = s.rimMask;
+    t.albedoR = s.albedoR;
+    t.albedoG = s.albedoG;
+    t.albedoB = s.albedoB;
+    t.shadow = s.shadow;
+    s = t;
+  }
+  if (needsMaterialColor(cartridge, s)) evalMaterialColorInto(cartridge, s, evalKernelInto);
+  else evalKernelInto(cartridge, s);
+}
+
 /**
- * Evaluate a single pixel `(x, y)` through any of the 32 declarative `StyleCartridgeSpec` kernels.
+ * Evaluate a single pixel `(x, y)` through any of the 33 declarative `StyleCartridgeSpec` kernels.
  * Deterministic across Node, Browser Workers, and Linux/Windows architectures.
  */
 export function evalStyleCartridgePixel(
   cartridge: StyleCartridgeSpec,
   s: CartridgeSurfaceSample,
 ): [number, number, number, number] {
-  const k = s.pxScale;
-  if (k !== undefined && k !== 1) {
-    if (!(k > 0 && Number.isFinite(k))) throw new RangeError(`pxScale must be a finite number > 0, got ${k}`);
-    // Evaluate on the design-px lattice: every integer period (grid, cell, hatch, Bayer, scanline) stretches by k.
-    return evalStyleCartridgePixel(cartridge, { ...s, x: Math.floor(s.x / k), y: Math.floor(s.y / k), width: s.width / k, height: s.height / k, pxScale: 1 });
-  }
-  if (needsMaterialColor(cartridge, s)) return evalMaterialColorPixel(cartridge, s, evalStyleCartridgePixel);
+  evalCartridgeCore(cartridge, s);
+  const p = CARTRIDGE_PX;
+  return [p[0], p[1], p[2], p[3]];
+}
+
+/**
+ * Zero-allocation twin of `evalStyleCartridgePixel`: writes the exact same `[r, g, b, a]` into
+ * `out[offset..offset + 3]` (the same bytes a typed-array store of the returned tuple would give).
+ */
+export function evalStyleCartridgePixelInto(
+  spec: StyleCartridgeSpec,
+  sample: CartridgeSurfaceSample,
+  out: Uint8Array | Uint8ClampedArray,
+  offset: number,
+): void {
+  evalCartridgeCore(spec, sample);
+  const p = CARTRIDGE_PX;
+  out[offset] = p[0];
+  out[offset + 1] = p[1];
+  out[offset + 2] = p[2];
+  out[offset + 3] = p[3];
+}
+
+/** Kernel core on an already routed sample (never reads `pxScale` / `shadow`); writes `CARTRIDGE_PX`. */
+function evalKernelInto(cartridge: StyleCartridgeSpec, s: CartridgeSurfaceSample): void {
   const inside = s.sdf <= 0;
-  const { bg, accent, ramp } = parsedHex(cartridge);
+  const { bg, accent, ramp, kernel } = parsedHex(cartridge);
   const vermilion = VERMILION;
   const cyan = CYAN;
   const vellum = VELLUM;
   const bayer = BAYER4[((s.y & 3) << 2) | (s.x & 3)] / 15;
   const cluster = CLUSTER4[((s.y & 3) << 2) | (s.x & 3)] / 15;
-  const kernel: DitherKernelKind = (LEGACY_STYLE_KERNEL_ALIASES as Readonly<Record<string, DitherKernelKind>>)[cartridge.kernel] ?? cartridge.kernel;
 
   switch (kernel) {
     case 'dore_flow_hatch': {
       // Gustave Dore Normal-Tangent Copperplate Engraving
-      const paper = vellum;
-      const ink: [number, number, number] = [15, 13, 11];
       if (!inside) {
         // Subtle horizontal sky engraving lines on dark obsidian-sepia ground
-        const skyWave = (s.y + Math.round(sin(s.x * 0.03) * 1.5)) % 5 === 0 ? 0.14 : 0;
-        const c = mixRgb([14, 12, 11], [44, 38, 33], skyWave + s.constructionMask * 0.18);
-        return [c[0], c[1], c[2], 255];
+        const skyWave = (s.y + skyRowOffset(s.x)) % 5 === 0 ? 0.14 : 0;
+        return pxRgb(mix6To(C0, 14, 12, 11, 44, 38, 33, skyWave + s.constructionMask * 0.18));
       }
-      if (s.partId === PART_ACCENT) {
-        return [vermilion[0], vermilion[1], vermilion[2], 255];
-      }
-      if (s.rimMask > 0.62) {
-        return [paper[0], paper[1], paper[2], 255];
-      }
+      if (s.partId === PART_ACCENT) return pxRgb(vermilion);
+      if (s.rimMask > 0.62) return pxRgb(vellum);
+      if (s.luma > 0.82) return pxRgb(vellum);
+      if (s.luma < 0.20) return px(15, 13, 11);
       const period = 4.5;
-      const gx = hypot(s.nx, s.ny) > 0.08 ? s.nx / hypot(s.nx, s.ny) : 0.7071;
-      const gy = hypot(s.nx, s.ny) > 0.08 ? -s.ny / hypot(s.nx, s.ny) : 0.7071;
+      const hl = hypot(s.nx, s.ny);
+      const gx = hl > 0.08 ? s.nx / hl : 0.7071;
+      const gy = hl > 0.08 ? -s.ny / hl : 0.7071;
       const wave = sin(((s.x * gx + s.y * gy) * TAU) / period);
       const threshold = 1 - 1.85 * (1 - s.luma);
-      const etched = s.luma > 0.82 ? false : s.luma < 0.20 ? true : wave >= threshold;
-      const c = etched ? ink : paper;
-      return [c[0], c[1], c[2], 255];
+      return wave >= threshold ? px(15, 13, 11) : pxRgb(vellum);
     }
 
     case 'maritime_cluster_1bit': {
-      const dark: [number, number, number] = [16, 14, 12];
-      const light: [number, number, number] = [235, 226, 208];
       if (!inside) {
         const dot = s.constructionMask > 0.45 && (s.x + s.y) % 2 === 0;
-        const c = dot ? light : dark;
-        return [c[0], c[1], c[2], 255];
+        return dot ? px(235, 226, 208) : px(16, 14, 12);
       }
       const lit = s.rimMask > 0.55 || s.partId === PART_ACCENT || s.luma > cluster * 0.78 + 0.12;
-      const c = lit ? light : dark;
-      return [c[0], c[1], c[2], 255];
+      return lit ? px(235, 226, 208) : px(16, 14, 12);
     }
 
     case 'sobel_ascii_glyph': {
@@ -355,8 +462,7 @@ export function evalStyleCartridgePixel(
       const ly = ((s.y % cell) + cell) % cell;
       if (!inside && s.edgeMag < 0.12) {
         const bgGrid = s.constructionMask > 0.5 && lx === 3 && ly === 3 ? 0.35 : 0;
-        const c = mixRgb([7, 8, 12], cyan, bgGrid);
-        return [c[0], c[1], c[2], 255];
+        return pxRgb(mix6To(C0, 7, 8, 12, cyan[0], cyan[1], cyan[2], bgGrid));
       }
       let slot = -1;
       if (s.rimMask > 0.42 || s.edgeMag > 0.28 || s.partId === PART_ACCENT) {
@@ -367,23 +473,16 @@ export function evalStyleCartridgePixel(
       } else if (s.luma > 0.55) {
         slot = 2;
       }
-      const bit = asciiGlyphBit(lx, ly, slot);
-      const glyphCol = s.partId === PART_ACCENT ? vermilion : mixRgb([34, 150, 188], [220, 252, 255], s.luma);
-      const baseFill = mixRgb([10, 14, 22], [22, 46, 66], s.luma);
-      const c = bit ? glyphCol : baseFill;
-      return [c[0], c[1], c[2], 255];
+      if (!asciiGlyphBit(lx, ly, slot)) return pxRgb(mix6To(C0, 10, 14, 22, 22, 46, 66, s.luma));
+      return s.partId === PART_ACCENT ? pxRgb(vermilion) : pxRgb(mix6To(C0, 34, 150, 188, 220, 252, 255, s.luma));
     }
 
     default: {
       // Shared Bayer ramp quantizer (safety net for unknown kernels)
-      if (!inside) {
-        const c = mixRgb(bg, accent, s.constructionMask * 0.18);
-        return [c[0], c[1], c[2], 255];
-      }
-      if (s.partId === PART_ACCENT) return [accent[0], accent[1], accent[2], 255];
+      if (!inside) return pxRgb(mixTo(C0, bg, accent, s.constructionMask * 0.18));
+      if (s.partId === PART_ACCENT) return pxRgb(accent);
       const tone = clamp01(s.luma + (bayer - 0.5) * 0.18);
-      const c = sampleRamp(ramp, tone);
-      return [c[0], c[1], c[2], 255];
+      return pxRgb(rampTo(C0, ramp, tone));
     }
   }
 }

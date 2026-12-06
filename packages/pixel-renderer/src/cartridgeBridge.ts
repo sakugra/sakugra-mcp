@@ -2,7 +2,7 @@
  * S4/B1: 3D G-buffer -> 25 Style Cartridge bridge (`cartridgeBridge.ts`).
  *
  * Feeds every texel of a rendered sheet cell (diffuse + optional camera-space normal map,
- * emission and part ids) through `evalStyleCartridgePixel`, explains single texels, and
+ * emission and part ids) through `evalStyleCartridgePixelInto` (zero-allocation scanlines), explains single texels, and
  * composes the 5-column Sunshine Genga Zine proof poster with a provenance receipt.
  * Pure TS, no Node imports: safe for browser workers. Only exact IEEE ops (+ - * / sqrt).
  */
@@ -13,6 +13,7 @@ import {
   drawVectorTextRgba,
   encodePng,
   evalStyleCartridgePixel,
+  evalStyleCartridgePixelInto,
   measureVectorTextWidth,
   sha256Hex,
   type CartridgeSurfaceSample,
@@ -345,55 +346,97 @@ function sampleAt(f: CartridgeSurfaceField, x: number, y: number): KernelSample 
   };
 }
 
+/**
+ * Scanline sample: a cursor (`x`, `y`, texel `k`) over the field's columns, so moving one texel writes
+ * 2 numbers instead of copying 20; kernels only read the fields they use (same values as `sampleAt`).
+ */
+class FieldSample implements CartridgeSurfaceSample {
+  x = 0;
+  y = 0;
+  k = 0;
+  readonly width: number;
+  readonly height: number;
+  readonly pxScale: number;
+  readonly f: CartridgeSurfaceField;
+  constructor(f: CartridgeSurfaceField) {
+    this.f = f;
+    this.width = f.w;
+    this.height = f.h;
+    this.pxScale = f.texelScale;
+  }
+  get sdf(): number { return this.f.sdf[this.k]; }
+  get nx(): number { return this.f.nx[this.k]; }
+  get ny(): number { return this.f.ny[this.k]; }
+  get nz(): number { return this.f.nz[this.k]; }
+  get luma(): number { return this.f.luma[this.k]; }
+  get edgeGx(): number { return this.f.gx[this.k]; }
+  get edgeGy(): number { return this.f.gy[this.k]; }
+  get edgeMag(): number { return this.f.mag[this.k]; }
+  get partId(): number { return this.f.part[this.k]; }
+  get constructionMask(): number { return this.f.construction[this.k]; }
+  get sparkMask(): number { return this.f.spark[this.k]; }
+  get rimMask(): number { return this.f.rim[this.k]; }
+  get albedoR(): number { return this.f.albedoR[this.k]; }
+  get albedoG(): number { return this.f.albedoG[this.k]; }
+  get albedoB(): number { return this.f.albedoB[this.k]; }
+  get shadow(): number { return this.f.shadow[this.k]; }
+}
+
 function shadeTexel(c: StyleCartridgeSpec, s: CartridgeSurfaceSample, ground: boolean): [number, number, number, number] {
   if (!ground && s.sdf > 0) return [0, 0, 0, 0];
   return evalStyleCartridgePixel(c, s);
 }
 
-/** Hot loop: one reused sample object (kernels only read it) and direct channel writes. */
-function shadeField(c: StyleCartridgeSpec, f: CartridgeSurfaceField, ground: boolean, out?: Uint8Array, region?: CartridgeApplyOptions['region'], mask?: Uint8Array): Image {
-  const rgba = out ?? new Uint8Array(f.w * f.h * 4);
-  if (rgba.length !== f.w * f.h * 4) throw new Error(`CartridgeApplyOptions.out has ${rgba.length} bytes, need ${f.w * f.h * 4}`);
-  if (mask && mask.length !== f.w * f.h) throw new Error(`CartridgeApplyOptions.mask has ${mask.length} bytes, need ${f.w * f.h}`);
-  const s = sampleAt(f, 0, 0);
+export type CartridgeScanlineOptions = Pick<CartridgeApplyOptions, 'ground' | 'out' | 'region' | 'mask'>;
+
+/**
+ * Zero-allocation scanline fast path: shade every texel of a prebuilt field through `c` with one reused
+ * sample object and `evalStyleCartridgePixelInto` (bytes identical to per-pixel `evalStyleCartridgePixel`).
+ * `applyStyleCartridgeToGbuffer` and the proof poster run through here.
+ */
+export function renderStyleCartridgeScanlines(c: StyleCartridgeSpec, f: CartridgeSurfaceField, opts: CartridgeScanlineOptions = {}): Image {
+  const ground = opts.ground ?? false;
+  const { region, mask } = opts;
+  const w = f.w;
+  const rgba = opts.out ?? new Uint8Array(w * f.h * 4);
+  if (rgba.length !== w * f.h * 4) throw new Error(`CartridgeApplyOptions.out has ${rgba.length} bytes, need ${w * f.h * 4}`);
+  if (mask && mask.length !== w * f.h) throw new Error(`CartridgeApplyOptions.mask has ${mask.length} bytes, need ${w * f.h}`);
+  const s = new FieldSample(f);
+  const sdf = f.sdf;
+  const evalInto = evalStyleCartridgePixelInto;
   const span = (y: number, xa: number, xb: number): void => {
-    for (let x = xa; x < xb; x++) {
-      const k = y * f.w + x;
+    s.y = y;
+    for (let x = xa, k = y * w + xa; x < xb; x++, k++) {
       const o = k * 4;
-      if ((mask && !mask[k]) || (!ground && f.sdf[k] > 0)) {
+      if ((mask && !mask[k]) || (!ground && sdf[k] > 0)) {
         rgba[o] = rgba[o + 1] = rgba[o + 2] = rgba[o + 3] = 0;
         continue;
       }
-      s.x = x; s.y = y;
-      s.sdf = f.sdf[k]; s.nx = f.nx[k]; s.ny = f.ny[k]; s.nz = f.nz[k]; s.luma = f.luma[k];
-      s.edgeGx = f.gx[k]; s.edgeGy = f.gy[k]; s.edgeMag = f.mag[k]; s.partId = f.part[k];
-      s.constructionMask = f.construction[k]; s.sparkMask = f.spark[k]; s.rimMask = f.rim[k];
-      s.albedoR = f.albedoR[k]; s.albedoG = f.albedoG[k]; s.albedoB = f.albedoB[k]; s.shadow = f.shadow[k];
-      const p = evalStyleCartridgePixel(c, s);
-      rgba[o] = p[0]; rgba[o + 1] = p[1]; rgba[o + 2] = p[2]; rgba[o + 3] = p[3];
+      s.x = x;
+      s.k = k;
+      evalInto(c, s, rgba, o);
     }
   };
-  const blank = (y: number, xa: number, xb: number): void => { if (xb > xa) rgba.fill(0, (y * f.w + xa) * 4, (y * f.w + xb) * 4); };
+  const blank = (y: number, xa: number, xb: number): void => { if (xb > xa) rgba.fill(0, (y * w + xa) * 4, (y * w + xb) * 4); };
   for (let y = 0; y < f.h; y++) {
-    if (!region) { span(y, 0, f.w); continue; }
+    if (!region) { span(y, 0, w); continue; }
     // Disc chord on this row; both spans are padded 1 px so a texel on the boundary is shaded by either side.
     const dy = y - region.cy, q = region.r * region.r - dy * dy, h = q >= 0 ? Math.sqrt(q) : -1;
-    const lo = (v: number): number => Math.min(f.w, Math.max(0, v));
+    const lo = (v: number): number => Math.min(w, Math.max(0, v));
     if (region.outside) {
-      const a = h < 0 ? f.w : lo(Math.ceil(region.cx - h) + 1), b = h < 0 ? f.w : lo(Math.floor(region.cx + h) - 1);
-      if (b <= a) { span(y, 0, f.w); continue; }
-      span(y, 0, a); blank(y, a, b); span(y, b, f.w);
+      const a = h < 0 ? w : lo(Math.ceil(region.cx - h) + 1), b = h < 0 ? w : lo(Math.floor(region.cx + h) - 1);
+      if (b <= a) { span(y, 0, w); continue; }
+      span(y, 0, a); blank(y, a, b); span(y, b, w);
     } else {
       const a = h < 0 ? 0 : lo(Math.floor(region.cx - h) - 1), b = h < 0 ? 0 : lo(Math.ceil(region.cx + h) + 2);
-      blank(y, 0, a); span(y, a, b); blank(y, Math.max(a, b), f.w);
+      blank(y, 0, a); span(y, a, b); blank(y, Math.max(a, b), w);
     }
   }
-  return { width: f.w, height: f.h, rgba };
+  return { width: w, height: f.h, rgba };
 }
 
 export function applyStyleCartridgeToGbuffer(cartridgeId: string, gbuf: CartridgeGbuffer, opts: CartridgeApplyOptions = {}): Image {
-  const c = cartridgeOrThrow(cartridgeId);
-  return shadeField(c, fieldFor(gbuf, opts), opts.ground ?? false, opts.out, opts.region, opts.mask);
+  return renderStyleCartridgeScanlines(cartridgeOrThrow(cartridgeId), fieldFor(gbuf, opts), opts);
 }
 
 export interface CartridgeTexelExplanation {
@@ -495,7 +538,7 @@ export function render20StyleProofMatrixPng(
   const perStyleSha256: Record<string, string> = {};
   const assets: ProvenanceAssetEntry[] = [];
   STYLE_CARTRIDGES.forEach((c, i) => {
-    const tile = shadeField(c, field, true);
+    const tile = renderStyleCartridgeScanlines(c, field, { ground: true });
     const tilePng = encodePng(tile.width, tile.height, tile.rgba);
     const sha = sha256Hex(tilePng);
     perStyleSha256[c.id] = sha;

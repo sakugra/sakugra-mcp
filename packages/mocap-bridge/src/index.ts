@@ -122,3 +122,5 @@ export * from './benchmark.ts';
 export * from './mediapipe.ts';
 export * from './audioBreakcore.ts';
 export * from './depthAtlas.ts';
+export * from './humanoidRetarget.ts';
+export * from './turntableBake.ts';

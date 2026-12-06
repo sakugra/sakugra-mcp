@@ -7,6 +7,7 @@ import {
   BASE_TICK_MS,
   FrameSceneBuilder,
   PALETTES,
+  SAKUGRA_CONCISE_GUIDE,
   RAMP_SPECS,
   STYLE_CARTRIDGES,
   STYLE_CARTRIDGE_BY_ID,
@@ -262,7 +263,7 @@ export function handleOpenCoreMcpJsonRpc(msg: JsonRpcMessage): Record<string, un
     case 'initialize': {
       const requested = String(msg.params?.protocolVersion ?? '');
       const protocolVersion = PROTOCOL_VERSIONS.includes(requested) ? requested : PROTOCOL_VERSIONS[PROTOCOL_VERSIONS.length - 1];
-      return ok({ protocolVersion, capabilities: { tools: {} }, serverInfo: { ...OPEN_CORE_SERVER_INFO } });
+      return ok({ protocolVersion, capabilities: { tools: {} }, serverInfo: { ...OPEN_CORE_SERVER_INFO }, instructions: SAKUGRA_CONCISE_GUIDE });
     }
     case 'ping':
       return ok({});

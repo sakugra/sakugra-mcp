@@ -14,4 +14,5 @@ export * from './glb.ts';
 export * from './critique.ts';
 export * from './poseKit.ts';
 export * from './heroHand.ts';
+export * from './handTools.ts';
 export { registerRampSpec } from '@sakugra/contracts';

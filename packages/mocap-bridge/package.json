@@ -8,7 +8,9 @@
     "./node-ingest": "./src/videoIngestNode.ts"
   },
   "dependencies": {
+    "@sakugra/cloth-sim": "workspace:*",
     "@sakugra/contracts": "workspace:*",
+    "@sakugra/rig-core": "workspace:*",
     "@mediapipe/tasks-vision": "^1.2.3"
   },
   "license": "MIT"

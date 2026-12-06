@@ -138,3 +138,12 @@ export function verifyProvenanceReceipt(
   }
   return errors;
 }
+
+/** 5-line "what Sakugra can do" card: MCP `initialize.instructions`, the MCP App strip and the Co-Director skill. */
+export const SAKUGRA_CONCISE_GUIDE = [
+  '- Posters & 33 Styles: sakugra_compose_poster / sakugra_preview_cartridge render posters or restyle scenes, 0 AI pixels.',
+  '- 8-Dir Sprites: sakugra_bake_sprite bakes pixel sheets + normal maps for Godot/Unity.',
+  '- 60fps Stage & Sound: sakugra_stage_apply / sakugra_stage_render_mp4 cut beat-synced shots + -14 LUFS foley.',
+  '- Human Mocap: sakugra_direct_human_mocap retargets hand, face or body takes onto rigs + Verlet cloth.',
+  '- Zero-AI Proof: sakugra_verify_provenance checks SHA-256 receipts (ai_generated_pixels: 0).',
+].join('\n');

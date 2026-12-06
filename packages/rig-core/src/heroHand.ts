@@ -434,16 +434,17 @@ export function evaluateHeroHandPose(t: number, opts: HeroHandOptions = {}): Her
 // ------------------------------------------------------------------ skinning
 
 export type HandSkinSource = Pick<HandMeshData, 'positions' | 'skinIndices' | 'skinWeights' | 'boneSegs'>;
+/** The bone fields forward kinematics needs (a `HandBoneSeg` qualifies). */
+export type HandSeg = Pick<HandBoneSeg, 'parent' | 'head' | 'tail'>;
 
 /**
- * Headless linear-blend skinning: rest vertices, 4 bone indices and weights per vertex and a
- * `HandPose` (16 local rotations about each bone's head) give the skinned positions. An
- * identity pose returns the rest vertices. Writes into `out` when given.
+ * Forward kinematics of a `HandPose` in the hand's own frame: per bone the world rotation, the
+ * posed head and the posed tail. Parents precede children, a missing pose entry is identity.
  */
-export function poseHandMesh(mesh: HandSkinSource, pose: readonly Quat[], out: Float32Array = new Float32Array(mesh.positions.length)): Float32Array {
-  const segs = mesh.boneSegs;
+export function handBoneWorld(segs: readonly HandSeg[], pose: readonly Quat[]): { rot: Quat[]; head: Vec3[]; tail: Vec3[] } {
   const rot: Quat[] = [];
   const head: Vec3[] = [];
+  const tail: Vec3[] = [];
   for (let i = 0; i < segs.length; i++) {
     const p = segs[i].parent;
     const q = pose[i] ?? IDENTITY;
@@ -454,7 +455,19 @@ export function poseHandMesh(mesh: HandSkinSource, pose: readonly Quat[], out: F
       rot[i] = qMul(rot[p], q);
       head[i] = vAdd(head[p], qRotate(rot[p], vSub(segs[i].head, segs[p].head)));
     }
+    tail[i] = vAdd(head[i], qRotate(rot[i], vSub(segs[i].tail, segs[i].head)));
   }
+  return { rot, head, tail };
+}
+
+/**
+ * Headless linear-blend skinning: rest vertices, 4 bone indices and weights per vertex and a
+ * `HandPose` (16 local rotations about each bone's head) give the skinned positions. An
+ * identity pose returns the rest vertices. Writes into `out` when given.
+ */
+export function poseHandMesh(mesh: HandSkinSource, pose: readonly Quat[], out: Float32Array = new Float32Array(mesh.positions.length)): Float32Array {
+  const segs = mesh.boneSegs;
+  const { rot, head } = handBoneWorld(segs, pose);
   const n = mesh.positions.length / 3;
   for (let v = 0; v < n; v++) {
     let x = 0, y = 0, z = 0;
