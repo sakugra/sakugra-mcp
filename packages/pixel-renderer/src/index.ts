@@ -16,3 +16,5 @@ export * from './seamCheck.ts';
 export * from './spatialOptics.ts';
 export * from './shadowMask.ts';
 export * from './contourReveal.ts';
+export * from './xrayAndOverrides.ts';
+export * from './portalCompositorRender.ts';
