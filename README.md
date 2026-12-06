@@ -14,7 +14,7 @@ diffusion weights. Every pixel, cloth fold and foley grain comes from code you c
 | L4 | `@sakugra/gate` | Proof gates incl. pure-TypeScript stripcheck, host doctor |
 
 Starter content: palettes `sakugra_ink` and `sakugra_cel`, the `capsule_man` rig, and the
-`dore_engraving`, `maritime_1bit_stipple` and `sobel_ascii` style cartridges. The 29 Pro Studio
+`dore_engraving`, `maritime_1bit_stipple` and `sobel_ascii` style cartridges. The 30 Pro Studio
 cartridges, the Studio UI and the Brand Kit are part of the commercial Sakugra Pro.
 
 ```bash
