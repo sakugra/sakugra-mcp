@@ -1,7 +1,7 @@
 {
   "name": "sakugra-mcp",
   "version": "0.1.0",
-  "description": "Sakugra open core: deterministic zero-AI rig, cloth, mocap, pixel and cinema engines plus proof gates.",
+  "description": "Sakugra open core: deterministic zero-AI contracts, rig and pixel engines plus proof gates and a stdio MCP server.",
   "license": "MIT",
   "private": true,
   "type": "module",

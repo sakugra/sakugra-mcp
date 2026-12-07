@@ -13,9 +13,7 @@
     "./package.json": "./package.json"
   },
   "dependencies": {
-    "@sakugra/cloth-sim": "workspace:*",
     "@sakugra/contracts": "workspace:*",
-    "@sakugra/mocap-bridge": "workspace:*",
     "@sakugra/pixel-renderer": "workspace:*",
     "@sakugra/rig-core": "workspace:*"
   },

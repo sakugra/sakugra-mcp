@@ -1,8 +1,11 @@
 # Third-Party Notices
 
+The MIT `sakugra-mcp` open core ships zero third-party binaries, models or fonts: only its own source.
+Everything vendored below is bundled in the commercial Sakugra™ Pro Studio (`sakugra-pro`) and its archives.
+
 ## MediaPipe Tasks Vision (Apache License 2.0)
 
-The `sakugra-mcp` open core's `packages/mocap-bridge/vendor/mediapipe/` vendors, unmodified, the `@mediapipe/tasks-vision`
+Sakugra Pro Studio's `packages/mocap-bridge/vendor/mediapipe/` vendors, unmodified, the `@mediapipe/tasks-vision`
 WASM runtime (`vision_bundle.mjs`, `wasm/*`) and the Pose, Hand and Face Landmarker `.task`
 models. Copyright The MediaPipe Authors. Licensed under the Apache License, Version 2.0:
 https://www.apache.org/licenses/LICENSE-2.0. See `vendor/mediapipe/NOTICE.md` and `VENDOR.json`
@@ -11,7 +14,7 @@ they never generate pixels.
 
 ## Modal foley synthesis presets (CC0 1.0 Universal)
 
-The open core's `packages/sfx-foley/vendor/cc0/` holds modal foley synthesis presets dedicated to the public
+Sakugra Pro Studio's `packages/sfx-foley/vendor/cc0/` holds modal foley synthesis presets dedicated to the public
 domain under CC0 1.0 Universal: https://creativecommons.org/publicdomain/zero/1.0/.
 
 ## Zero-AI / Zero-Scraped-Weights attestation
