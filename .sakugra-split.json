@@ -80,7 +80,7 @@
     "tools/sakugra-gate/src/acousticSight.ts": "39016d61d0ed87547937da4136594f0438222f2647fca720648932f901accd38",
     "tools/sakugra-gate/src/browser.ts": "acdae8f1eabf09cd62057944cf217512d987a8f6466ef888d3ae32ba929f117b",
     "tools/sakugra-gate/src/cli.ts": "a4f9b0fd5ce0abedaafa9b48f9718b72c4c6eef55e4c6b1353e25af4503b4671",
-    "tools/sakugra-gate/src/doctor.ts": "91a90aff4ad0b734e30c2c7beb46022eada3f61ecab0eec10d67d26b3259af5f",
+    "tools/sakugra-gate/src/doctor.ts": "775e1ea1804028283fa40fc15b155b1515c35c6c0f133dc3e70dc3a4e33c9cdc",
     "tools/sakugra-gate/src/doctorCli.ts": "feb6b6457cbe7f9f01d548147b1f705a6b09d5a6e2f319c165d260c45615d5fb",
     "tools/sakugra-gate/src/gate9.ts": "8be118f9d06ecde94dd2d393b5af4df4decb51edadb36403acca12d696df14f4",
     "tools/sakugra-gate/src/gates.ts": "11dcbc53ca49e9a4181dcf5ffefc60d06d8cb8cfb5a2fc4d4df4887ab7db8ed5",

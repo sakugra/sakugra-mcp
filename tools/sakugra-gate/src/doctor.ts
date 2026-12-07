@@ -1,7 +1,7 @@
 /**
- * Sakugra Developer Doctor: host readiness across CachyOS Linux and Windows (Node, Godot 4.7.2,
- * ffmpeg + h264_vaapi, local Chromium, pure-TS stripcheck), LAN / Tailscale discovery, the
- * Phone-in-Bed `/atelier` URLs, and ready-to-paste MCP client configs.
+ * Sakugra Developer Doctor: host readiness across CachyOS Linux and Windows (Node, ffmpeg + h264_vaapi,
+ * local Chromium, pure-TS stripcheck, plus optional Blender 5.3 and Godot 4 target integrations),
+ * LAN / Tailscale discovery, the Phone-in-Bed `/atelier` URLs, and ready-to-paste MCP client configs.
  */
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -16,7 +16,7 @@ export const STUDIO_PORT = 5185;
 export type CheckStatus = 'ok' | 'warn' | 'fail';
 
 export interface DoctorCheck {
-  id: 'node' | 'godot' | 'ffmpeg' | 'vaapi' | 'browser' | 'stripcheck';
+  id: 'node' | 'godot' | 'blender' | 'ffmpeg' | 'vaapi' | 'browser' | 'stripcheck';
   status: CheckStatus;
   detail: string;
   path?: string;
@@ -32,6 +32,8 @@ export interface DoctorReport {
   platform: NodeJS.Platform;
   repoRoot: string;
   checks: DoctorCheck[];
+  /** Opt-in external 3D/game target integrations (Blender 5.3, Godot 4); missing binaries are never errors. */
+  optionalTargets?: DoctorCheck[];
   network: { tailscale: string[]; lan: string[] };
   /** `http://<tailscale-or-lan>:5185/atelier`, Tailscale first. */
   phoneUrls: string[];
@@ -88,12 +90,59 @@ function nodeCheck(): DoctorCheck {
   return { id: 'node', status: major >= 24 ? 'ok' : 'fail', detail: `node v${process.versions.node} (need >= 24)`, path: process.execPath };
 }
 
-function godotCheck(probe: boolean): DoctorCheck {
+const OPTIONAL_TARGET_NOTE = 'optional target integration (Standalone engine needs no external 3D/game app)';
+
+function resolveBlenderBinary(): string | null {
+  const candidates = [
+    process.env.SAKUGRA_BLENDER,
+    process.env.BLENDER,
+    ...(process.platform === 'win32'
+      ? [
+          'C:\\Program Files\\Blender Foundation\\Blender 5.3\\blender.exe',
+          'C:\\Program Files\\Blender Foundation\\Blender 5.2\\blender.exe',
+        ]
+      : process.platform === 'darwin'
+        ? ['/Applications/Blender.app/Contents/MacOS/Blender']
+        : ['/usr/bin/blender', '/usr/local/bin/blender']),
+  ].filter((v): v is string => Boolean(v));
+  for (const c of candidates) {
+    if (existsSync(c)) return c;
+  }
+  const found = run(process.platform === 'win32' ? 'where' : 'which', ['blender'])?.trim().split(/\r?\n/)[0]?.trim();
+  return found && existsSync(found) ? found : null;
+}
+
+export function blenderCheck(probe: boolean): DoctorCheck {
+  const path = resolveBlenderBinary();
+  if (!path) return { id: 'blender', status: 'ok', detail: OPTIONAL_TARGET_NOTE };
+  if (!probe) return { id: 'blender', status: 'ok', detail: 'optional Blender target found (version not probed)', path };
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  delete env.PYTHONPATH;
+  if (process.platform === 'linux') {
+    env.PYTHONHOME = '/usr';
+    env.PATH = '/usr/bin:/bin';
+  }
+  const r = spawnSync(path, ['--version'], { encoding: 'utf8', timeout: 10000, windowsHide: true, env });
+  const v = r.status === 0 ? (r.stdout || '').trim().split(/\r?\n/)[0]?.trim() ?? '' : '';
+  return {
+    id: 'blender',
+    status: 'ok',
+    detail: v ? `${v} (optional Blender target ready)` : OPTIONAL_TARGET_NOTE,
+    path,
+  };
+}
+
+export function godotCheck(probe: boolean): DoctorCheck {
   const path = resolveGodotPath();
-  if (!existsSync(path)) return { id: 'godot', status: 'warn', detail: 'Godot 4.7.2 not found (set SAKUGRA_GODOT)', path };
-  if (!probe) return { id: 'godot', status: 'ok', detail: 'found (version not probed)', path };
+  if (!existsSync(path)) return { id: 'godot', status: 'ok', detail: OPTIONAL_TARGET_NOTE };
+  if (!probe) return { id: 'godot', status: 'ok', detail: 'optional Godot target found (version not probed)', path };
   const v = run(path, ['--version'])?.trim().split(/\r?\n/).pop() ?? '';
-  return { id: 'godot', status: v.startsWith('4.7.2') ? 'ok' : 'warn', detail: v ? `Godot ${v} (want 4.7.2-stable)` : 'Godot did not report a version', path };
+  return {
+    id: 'godot',
+    status: 'ok',
+    detail: v ? `Godot ${v} (optional Godot target ready)` : OPTIONAL_TARGET_NOTE,
+    path,
+  };
 }
 
 function ffmpegChecks(probe: boolean): DoctorCheck[] {
@@ -144,13 +193,16 @@ function mcpConfigs(repoRoot: string): DoctorReport['mcp'] {
 export function runSakugraDoctor(opts: DoctorOptions = {}): DoctorReport {
   const repoRoot = opts.repoRoot ?? DOCTOR_REPO_ROOT;
   const probe = opts.probe ?? true;
-  const checks = [nodeCheck(), godotCheck(probe), ...ffmpegChecks(probe), browserCheck(), stripcheckCheck(repoRoot)];
+  const gCheck = godotCheck(probe);
+  const bCheck = blenderCheck(probe);
+  const checks = [nodeCheck(), gCheck, ...ffmpegChecks(probe), browserCheck(), stripcheckCheck(repoRoot)];
   const network = discoverAddresses(opts.interfaces);
   const phoneUrls = [...network.tailscale, ...network.lan].map((ip) => `http://${ip}:${STUDIO_PORT}/atelier`);
   return {
     platform: process.platform,
     repoRoot,
     checks,
+    optionalTargets: [bCheck, gCheck],
     network,
     phoneUrls,
     phoneNote: phoneUrls.length
@@ -165,6 +217,10 @@ export function formatDoctorReport(r: DoctorReport): string {
   const mark = { ok: 'OK  ', warn: 'WARN', fail: 'FAIL' } as const;
   const lines = [`Sakugra doctor (${r.platform}) — ${r.ok ? 'READY' : 'NOT READY'}`, ''];
   for (const c of r.checks) lines.push(`  [${mark[c.status]}] ${c.id.padEnd(10)} ${c.detail}${c.path ? `  (${c.path})` : ''}`);
+  if (r.optionalTargets?.length) {
+    lines.push('', 'Optional target integrations (Standalone needs none):');
+    for (const c of r.optionalTargets) lines.push(`  [${mark[c.status]}] ${c.id.padEnd(10)} ${c.detail}${c.path ? `  (${c.path})` : ''}`);
+  }
   lines.push('', `Tailscale: ${r.network.tailscale.join(', ') || '-'}`, `LAN:       ${r.network.lan.join(', ') || '-'}`, '', 'Phone-in-Bed:');
   for (const u of r.phoneUrls) lines.push(`  ${u}`);
   lines.push(`  note: ${r.phoneNote}`, '', 'MCP (Antigravity / Claude Code / Cursor — paste into mcpServers):');
