@@ -16,12 +16,15 @@ import {
   evalStyleCartridgePixelInto,
   measureVectorTextWidth,
   sha256Hex,
+  type AudioModEvalState,
   type CartridgeSurfaceSample,
   type Image,
   type ProvenanceAssetEntry,
   type SakugraProvenanceReceipt,
   type StyleCartridgeSpec,
+  compileDetailProfile,
 } from '@sakugra/contracts';
+import { upscaleInkEdgeTangent2x } from './edgeTangentUpscale2x.ts';
 
 export interface CartridgeGbuffer {
   readonly width: number;
@@ -70,6 +73,46 @@ export interface CartridgeApplyOptions {
   readonly region?: { readonly cx: number; readonly cy: number; readonly r: number; readonly outside?: boolean };
   /** Per-texel mask (`width * height`): texels with `mask[k] === 0` are written transparent and never shaded. */
   readonly mask?: Uint8Array;
+  // v13.1 screen-pass inputs below: passing any of them lets a registered screen override take the frame;
+  // without them every cartridge stays byte-identical to the scanline path (pinned goldens).
+  /** Per-texel Focal Clarity `C` (`0..1` Float32Array or `0..255` Uint8Array) for B10 v2 halftone tightening & registration lock. */
+  readonly clarity?: Float32Array | Uint8Array;
+  /** Audio-reactive drum micro-registration offset in pixels (`0.0 px` during S2 vacuums or where `C > 0.55`). */
+  readonly drumSlipPx?: number;
+  /** Render at native `2x` subpixel drum precision (`540x960 -> 1080x1920`). */
+  readonly subpixel2x?: boolean;
+  /** Audio-reactive multi-band shader modulation state (`bloom`, `chromeExposure`, `rimEnergy`, `sparkGain`, `causticIntensity`). */
+  readonly audioMod?: AudioModEvalState;
+  /** Detail dial `0..100` (`compileDetailProfile`): `>= 70` folds the plate through the halo-free 2x ink upscaler. */
+  readonly detail?: number;
+  /** Force (`true`) or veto (`false`) the 2x ink upscale regardless of `detail`. Omit both to keep the plate untouched. */
+  readonly upscale2x?: boolean;
+}
+
+export type CartridgeScreenOverrideFn = (
+  spec: StyleCartridgeSpec,
+  field: CartridgeSurfaceField,
+  gbuf: CartridgeGbuffer,
+  opts: CartridgeApplyOptions,
+) => Image | null;
+
+const CARTRIDGE_SCREEN_OVERRIDES = new Map<string, CartridgeScreenOverrideFn>();
+
+/**
+ * Register a full-frame cartridge screen pass under `overrideId` (re-registering replaces it). Every apply offers the
+ * frame to each override in registration order; it returns `null` to decline (wrong `spec.kernel`, not opted in), so
+ * the open-core MIT bridge never names a Pro cartridge or kernel.
+ */
+export function registerCartridgeScreenOverride(overrideId: string, fn: CartridgeScreenOverrideFn): void {
+  CARTRIDGE_SCREEN_OVERRIDES.set(overrideId, fn);
+}
+
+function screenOverride(c: StyleCartridgeSpec, f: CartridgeSurfaceField, gbuf: CartridgeGbuffer, opts: CartridgeApplyOptions): Image | null {
+  for (const fn of CARTRIDGE_SCREEN_OVERRIDES.values()) {
+    const img = fn(c, f, gbuf, opts);
+    if (img) return img;
+  }
+  return null;
 }
 
 /** Kernel part id painted in the cartridge accent colour. */
@@ -436,7 +479,67 @@ export function renderStyleCartridgeScanlines(c: StyleCartridgeSpec, f: Cartridg
 }
 
 export function applyStyleCartridgeToGbuffer(cartridgeId: string, gbuf: CartridgeGbuffer, opts: CartridgeApplyOptions = {}): Image {
-  return renderStyleCartridgeScanlines(cartridgeOrThrow(cartridgeId), fieldFor(gbuf, opts), opts);
+  const c = cartridgeOrThrow(cartridgeId);
+  const f = fieldFor(gbuf, opts);
+  const plate = screenOverride(c, f, gbuf, opts) ?? renderStyleCartridgeScanlines(c, f, opts);
+  return opts.detail === undefined && opts.upscale2x === undefined ? plate : applyDetailToCartridgePlate(plate, gbuf, opts);
+}
+
+/**
+ * Deterministic 5-stop Detail tonal & bare-paper deadzone pass (`gradePlateForDetail`):
+ *  - At `55` (Balanced default), returns `plate` untouched.
+ *  - Below `55` (Gesture / Block-In), opens bare `#F7F3EA` rag paper via `whiteDeadzoneDelta` while keeping dark keylines anchored.
+ *  - Above `55` (Fine Burin / Master 2x), deepens midtone burin relief via `hatchDensityScale` & `reliefGain`.
+ */
+export function gradePlateForDetail(plate: Image, detail?: number): Image {
+  if (detail === undefined) return plate;
+  const prof = compileDetailProfile(detail);
+  if (prof.detail === 55) return plate;
+  const src = plate.rgba;
+  const dst = new Uint8Array(src.length);
+  const PR = 247, PG = 243, PB = 234;
+  const dz = prof.whiteDeadzoneDelta;
+  const gamma = 1 / Math.max(0.45, Math.min(1.65, prof.hatchDensityScale * 0.7 + prof.reliefGain * 0.3));
+  for (let i = 0; i < src.length; i += 4) {
+    const a = src[i + 3];
+    if (a === 0) { dst[i + 3] = 0; continue; }
+    const r = src[i], g = src[i + 1], b = src[i + 2];
+    const lum = luma601(r, g, b);
+    if (lum <= 0.20 || lum >= 0.968) {
+      dst[i] = r; dst[i + 1] = g; dst[i + 2] = b; dst[i + 3] = a;
+      continue;
+    }
+    const norm = clamp01((lum - 0.20) / 0.768);
+    const curved = clamp01(Math.pow(norm, gamma) + dz * 1.15 * norm);
+    if (curved >= norm) {
+      const lift = clamp01((curved - norm) / Math.max(1e-6, 1 - norm));
+      dst[i] = Math.round(r + (PR - r) * lift);
+      dst[i + 1] = Math.round(g + (PG - g) * lift);
+      dst[i + 2] = Math.round(b + (PB - b) * lift);
+    } else {
+      const sink = clamp01(curved / Math.max(1e-6, norm));
+      const scale = 0.20 / Math.max(0.20, lum) + (1 - 0.20 / Math.max(0.20, lum)) * sink;
+      dst[i] = Math.round(r * scale);
+      dst[i + 1] = Math.round(g * scale);
+      dst[i + 2] = Math.round(b * scale);
+    }
+    dst[i + 3] = a;
+  }
+  return { width: plate.width, height: plate.height, rgba: dst };
+}
+
+/**
+ * Detail dial post-pass on a finished plate: returns `plate` itself unless `upscale2x` (or, when omitted,
+ * `compileDetailProfile(detail).autoUpscale2x`) asks for 2x; then a `2w x 2h` plate guided by the G-buffer's
+ * base tone, normals and part ids when they match the plate size.
+ */
+export function applyDetailToCartridgePlate(plate: Image, gbuf?: CartridgeGbuffer, opts: Pick<CartridgeApplyOptions, 'detail' | 'upscale2x'> = {}): Image {
+  const up = opts.upscale2x ?? (opts.detail !== undefined && compileDetailProfile(opts.detail).autoUpscale2x);
+  if (!up) return plate;
+  const guides = gbuf && gbuf.width === plate.width && gbuf.height === plate.height
+    ? { baseToneRgba: gbuf.diffuseRgba, normalRgba: gbuf.normalRgba, partIds: gbuf.partIds }
+    : {};
+  return { width: plate.width * 2, height: plate.height * 2, rgba: upscaleInkEdgeTangent2x(plate.rgba, plate.width, plate.height, guides) };
 }
 
 export interface CartridgeTexelExplanation {
@@ -466,8 +569,13 @@ export interface CartridgeTexelExplanation {
 export function explainCartridgeTexel(cartridgeId: string, gbuf: CartridgeGbuffer, x: number, y: number, opts: CartridgeApplyOptions = {}): CartridgeTexelExplanation {
   const c = cartridgeOrThrow(cartridgeId);
   if (!(Number.isInteger(x) && Number.isInteger(y) && x >= 0 && y >= 0 && x < gbuf.width && y < gbuf.height)) throw new Error(`explainCartridgeTexel: (${x}, ${y}) is outside ${gbuf.width}x${gbuf.height}`);
-  const s = sampleAt(fieldFor(gbuf, opts), x, y);
-  const out = shadeTexel(c, s, opts.ground ?? false);
+  const f = fieldFor(gbuf, opts);
+  const s = sampleAt(f, x, y);
+  // A screen override owns the whole frame: report its texel (top-left of the block when it renders at 2x).
+  const custom = screenOverride(c, f, gbuf, { ...opts, out: undefined });
+  const sc = custom ? custom.width / gbuf.width : 1;
+  const co = custom ? (y * sc * custom.width + x * sc) * 4 : 0;
+  const out: [number, number, number, number] = custom ? [custom.rgba[co], custom.rgba[co + 1], custom.rgba[co + 2], custom.rgba[co + 3]] : shadeTexel(c, s, opts.ground ?? false);
   const hex = '#' + out.slice(0, 3).map((v) => v.toString(16).padStart(2, '0')).join('');
   const inside = s.sdf <= 0;
   const r3 = (v: number): number => Math.round(v * 1000) / 1000;

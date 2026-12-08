@@ -39,6 +39,10 @@ export interface SakugraProvenanceReceipt {
   readonly assets: readonly ProvenanceAssetEntry[];
   /** Canonical SHA-256 over `(bundle_id, seed, style_cartridges, kernels, sorted assets)`. */
   readonly tree_sha256: string;
+  /** Optional ComputeMode attestation (`cpu_exact` cross-vendor bit-exact vs `gpu_fast` SSIM >= 0.995). */
+  readonly compute_mode?: 'gpu_fast' | 'cpu_exact';
+  readonly render_backend?: string;
+  readonly cross_vendor_bit_exact?: boolean;
 }
 
 export function computeProvenanceTreeHash(input: {
@@ -67,8 +71,19 @@ export function createProvenanceReceipt(input: {
   styleCartridges: readonly string[];
   kernels: readonly string[];
   assets: readonly ProvenanceAssetEntry[];
+  computeMode?: 'gpu_fast' | 'cpu_exact';
+  renderBackend?: string;
+  crossVendorBitExact?: boolean;
 }): SakugraProvenanceReceipt {
   const sortedAssets = [...input.assets].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const extra: {
+    compute_mode?: 'gpu_fast' | 'cpu_exact';
+    render_backend?: string;
+    cross_vendor_bit_exact?: boolean;
+  } = {};
+  if (input.computeMode !== undefined) extra.compute_mode = input.computeMode;
+  if (input.renderBackend !== undefined) extra.render_backend = input.renderBackend;
+  if (input.crossVendorBitExact !== undefined) extra.cross_vendor_bit_exact = input.crossVendorBitExact;
   return {
     receipt_version: '1.0.0',
     schema_version: SCHEMA_VERSION,
@@ -92,6 +107,7 @@ export function createProvenanceReceipt(input: {
       kernels: input.kernels,
       assets: sortedAssets,
     }),
+    ...extra,
   };
 }
 

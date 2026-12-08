@@ -5,7 +5,8 @@
  * 100% pure TypeScript, zero external dependencies, zero Node imports (runs identically in
  * Node CLI/MCP, Browser Web Workers, and WebGL2 / Vulkan reference verification).
  */
-import { PI, cos, exp, sin } from './detMath.ts';
+import { PI, cos, exp, sin, smoothstep } from './detMath.ts';
+export { smoothstep };
 
 const sqrt = Math.sqrt;
 function hypot(x: number, y: number, z = 0): number {
@@ -43,11 +44,6 @@ export interface EmblemFieldSample {
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
-}
-
-export function smoothstep(edge0: number, edge1: number, x: number): number {
-  const t = clamp((x - edge0) / Math.max(1e-9, edge1 - edge0), 0, 1);
-  return t * t * (3 - 2 * t);
 }
 
 // --------------------------------------------------------- 2D SDF Primitives & CSG

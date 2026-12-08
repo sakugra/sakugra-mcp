@@ -121,3 +121,49 @@ export function ringGif(cells: CellResult[][], palette: PaletteSpec, timing: Rin
   }
   return encodeGif(width, height, table, frames, { loop: 0 });
 }
+
+/**
+ * B10 16-colour print palette: index `fiber * 6 + inkState` (fiber 0 = clean paper, 1 = 0.968 fiber shade) over the six
+ * ink states 0 warm white #FAF6EE, 1 vermilion, 2 soy-blue #19335A, 3 plum overprint, 4 midnight ink-black #0D121E,
+ * 5 coral halation; 12, 13, 15 black and 14 dark mat. Lives here (open core) so the lossless GIF path needs no Pro module.
+ */
+export const B10_PALETTE_16_RGB = new Uint8Array(16 * 3);
+{
+  const base = [[0xfa, 0xf6, 0xee], [0xf9, 0x48, 0x39], [0x19, 0x33, 0x5a], [0x23, 0x15, 0x2b], [0x0d, 0x12, 0x1e], [0xf7, 0x9b, 0x8b]];
+  for (let k = 0; k < 12; k++) for (let c = 0; c < 3; c++) B10_PALETTE_16_RGB[k * 3 + c] = Math.round(base[k % 6][c] * (k < 6 ? 1 : 0.968));
+  B10_PALETTE_16_RGB.set([0x12, 0x11, 0x10], 14 * 3);
+}
+
+/**
+ * Lossless 16-colour B10 GIF. Each frame is either `width * height` palette indices (`0..15`, written verbatim) or
+ * `width * height * 4` RGBA mapped to the exact (else nearest) palette entry with no dither; alpha < 128 prints as paper.
+ */
+export function encodeB10RisographGif(width: number, height: number, frames: readonly Uint8Array[], opts: { delay_cs?: number; loop?: number } = {}): Uint8Array {
+  if (!(Number.isInteger(width) && Number.isInteger(height) && width > 0 && height > 0)) throw new Error(`encodeB10RisographGif: bad size ${width}x${height}`);
+  const n = width * height;
+  const cache = new Map<number, number>();
+  const nearest = (r: number, g: number, b: number): number => {
+    const key = (r << 16) | (g << 8) | b;
+    let best = cache.get(key);
+    if (best !== undefined) return best;
+    let bestD = Infinity;
+    for (let i = 0; i < 16; i++) {
+      const dr = r - B10_PALETTE_16_RGB[i * 3], dg = g - B10_PALETTE_16_RGB[i * 3 + 1], db = b - B10_PALETTE_16_RGB[i * 3 + 2];
+      const d = dr * dr + dg * dg + db * db;
+      if (d < bestD) { bestD = d; best = i; }
+    }
+    cache.set(key, best!);
+    return best!;
+  };
+  const gifFrames: GifFrame[] = frames.map((f, i) => {
+    if (f.length === n) {
+      for (let k = 0; k < n; k++) if (f[k] > 15) throw new Error(`encodeB10RisographGif: frame ${i} index ${f[k]} at ${k} is outside the 16-colour palette`);
+      return { indices: f, delay_cs: opts.delay_cs ?? 2 };
+    }
+    if (f.length !== n * 4) throw new Error(`encodeB10RisographGif: frame ${i} has ${f.length} bytes, need ${n} indices or ${n * 4} RGBA`);
+    const indices = new Uint8Array(n);
+    for (let k = 0, o = 0; k < n; k++, o += 4) indices[k] = f[o + 3] < 128 ? 0 : nearest(f[o], f[o + 1], f[o + 2]);
+    return { indices, delay_cs: opts.delay_cs ?? 2 };
+  });
+  return encodeGif(width, height, B10_PALETTE_16_RGB, gifFrames, { loop: opts.loop ?? 0 });
+}

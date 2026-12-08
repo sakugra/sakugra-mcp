@@ -5,7 +5,10 @@
  * (D) 5-band energy share against the Sakugra target curve with a scorecard. Pure TS over PCM; the
  * same samples always encode to the same PNG bytes.
  */
-import { clamp, cos, drawVectorTextRgba, encodePng, measureVectorTextWidth, sha256Hex, sin } from '@sakugra/contracts';
+import { clamp, drawVectorTextRgba, encodePng, measureVectorTextWidth, sha256Hex } from '@sakugra/contracts';
+import { db10, fft, hann, kWeight, loudnessRange, measurePerceptualHarshness, r1, r3 } from './acousticHarshness.ts';
+export { measurePerceptualHarshness, type PerceptualHarshness } from './acousticHarshness.ts';
+export * from './gate10Readability.ts';
 
 export const ACOUSTIC_SIGHT_TARGETS = {
   sub250MaxPct: 65,
@@ -72,6 +75,11 @@ export interface AcousticSightMetrics {
   pass: boolean;
   checks: AcousticSightCheck[];
   failures: string[];
+  /** Advisory (never fails `pass`): 0..1, see `acousticHarshness.ts`. */
+  perceptualHarshnessScore: number;
+  /** Continuous 16-120 Hz AM-modulated broadband noise above 2 kHz for > 400 ms. */
+  amBuzzDetected: boolean;
+  warnings: string[];
 }
 
 export interface AcousticSightReport extends AcousticSightMetrics {
@@ -130,103 +138,6 @@ export function decodeWav(bytes: Uint8Array): AcousticSightInput {
     if (right) right[i] = read(o + size);
   }
   return { left, right, sampleRate };
-}
-
-// ------------------------------------------------------------------ DSP
-
-const twiddles = new Map<number, Float64Array>();
-
-/** In-place radix-2 complex FFT (n a power of two). */
-function fft(re: Float64Array, im: Float64Array): void {
-  const n = re.length;
-  for (let i = 1, j = 0; i < n; i++) {
-    let bit = n >> 1;
-    for (; j & bit; bit >>= 1) j ^= bit;
-    j ^= bit;
-    if (i < j) {
-      [re[i], re[j]] = [re[j], re[i]];
-      [im[i], im[j]] = [im[j], im[i]];
-    }
-  }
-  let tw = twiddles.get(n);
-  if (!tw) {
-    tw = new Float64Array(n);
-    for (let k = 0; k < n / 2; k++) {
-      tw[2 * k] = cos((2 * Math.PI * k) / n);
-      tw[2 * k + 1] = -sin((2 * Math.PI * k) / n);
-    }
-    twiddles.set(n, tw);
-  }
-  for (let len = 2; len <= n; len <<= 1) {
-    const half = len >> 1, step = n / len;
-    for (let i = 0; i < n; i += len) {
-      for (let k = 0; k < half; k++) {
-        const wr = tw[2 * k * step], wi = tw[2 * k * step + 1];
-        const a = i + k, b = a + half;
-        const xr = re[b] * wr - im[b] * wi, xi = re[b] * wi + im[b] * wr;
-        re[b] = re[a] - xr;
-        im[b] = im[a] - xi;
-        re[a] += xr;
-        im[a] += xi;
-      }
-    }
-  }
-}
-
-const hannCache = new Map<number, Float64Array>();
-function hann(n: number): Float64Array {
-  let w = hannCache.get(n);
-  if (!w) {
-    w = new Float64Array(n);
-    for (let i = 0; i < n; i++) w[i] = 0.5 - 0.5 * cos((2 * Math.PI * i) / n);
-    hannCache.set(n, w);
-  }
-  return w;
-}
-
-/** BS.1770 K-weighting (pre-filter shelf + RLB high-pass) for any sample rate. */
-function kWeight(x: Float32Array, sr: number): Float64Array {
-  const out = new Float64Array(x.length);
-  let K = Math.tan((Math.PI * 1681.974450955533) / sr);
-  const Q1 = 0.7071752369554196, Vh = Math.pow(10, 3.999843853973347 / 20), Vb = Math.pow(Vh, 0.4996667741545416);
-  let a0 = 1 + K / Q1 + K * K;
-  const s = [(Vh + (Vb * K) / Q1 + K * K) / a0, (2 * (K * K - Vh)) / a0, (Vh - (Vb * K) / Q1 + K * K) / a0, (2 * (K * K - 1)) / a0, (1 - K / Q1 + K * K) / a0];
-  K = Math.tan((Math.PI * 38.13547087602444) / sr);
-  const Q2 = 0.5003270373238773;
-  a0 = 1 + K / Q2 + K * K;
-  const h = [1, -2, 1, (2 * (K * K - 1)) / a0, (1 - K / Q2 + K * K) / a0];
-  let x1 = 0, x2 = 0, y1 = 0, y2 = 0, z1 = 0, z2 = 0;
-  for (let i = 0; i < x.length; i++) {
-    const y = s[0] * x[i] + s[1] * x1 + s[2] * x2 - s[3] * y1 - s[4] * y2;
-    const z = h[0] * y + h[1] * y1 + h[2] * y2 - h[3] * z1 - h[4] * z2;
-    x2 = x1; x1 = x[i]; y2 = y1; y1 = y; z2 = z1; z1 = z;
-    out[i] = z;
-  }
-  return out;
-}
-
-const db10 = (p: number): number => 10 * Math.log10(p);
-const r1 = (x: number): number => (Number.isFinite(x) ? Math.round(x * 10) / 10 : x);
-const r3 = (x: number): number => Math.round(x * 1000) / 1000;
-
-function percentile(sorted: number[], q: number): number {
-  if (!sorted.length) return NaN;
-  const k = q * (sorted.length - 1), i = Math.floor(k);
-  return i + 1 < sorted.length ? sorted[i] + (sorted[i + 1] - sorted[i]) * (k - i) : sorted[i];
-}
-
-/** EBU Tech 3342-style range: blocks of `win` s every 100 ms, gated at -70 LUFS and -20 LU relative, p95 - p10. */
-function loudnessRange(kPre: Float64Array, sr: number, win: number): number {
-  const n = kPre.length - 1, w = Math.round(win * sr), hop = Math.round(0.1 * sr);
-  const pw: number[] = [];
-  for (let a = 0; a + w <= n; a += hop) {
-    const p = (kPre[a + w] - kPre[a]) / w;
-    if (-0.691 + db10(p) > -70) pw.push(p);
-  }
-  if (!pw.length) return 0;
-  const rel = -0.691 + db10(pw.reduce((s, p) => s + p, 0) / pw.length) - 20;
-  const l = pw.map((p) => -0.691 + db10(p)).filter((x) => x > rel).sort((a, b) => a - b);
-  return percentile(l, 0.95) - percentile(l, 0.1);
 }
 
 interface Analysis {
@@ -368,6 +279,7 @@ function analyze(input: AcousticSightInput): Analysis {
     { id: 'stereo.air_side_mid_db', ok: sideMidDb.air >= T.airSideMidMinDb, value: sideMidDb.air, want: `>= ${T.airSideMidMinDb} dB (wide)`, hard: true },
   ];
   const failures = checks.filter((c) => c.hard && !c.ok).map((c) => `${c.id}: got ${c.value}, want ${c.want}`);
+  const { perceptualHarshnessScore, amBuzzDetected, warnings } = measurePerceptualHarshness(mid, sr);
   return {
     n, sr, mid, kPre, pPre, env5Db, crest,
     metrics: {
@@ -393,6 +305,9 @@ function analyze(input: AcousticSightInput): Analysis {
       pass: failures.length === 0,
       checks,
       failures,
+      perceptualHarshnessScore,
+      amBuzzDetected,
+      warnings,
     },
   };
 }

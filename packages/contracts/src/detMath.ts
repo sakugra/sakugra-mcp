@@ -254,6 +254,37 @@ export function clamp(x: number, lo: number, hi: number): number {
   return x < lo ? lo : x > hi ? hi : x;
 }
 
+export function clamp01(x: number): number {
+  return x < 0 ? 0 : x > 1 ? 1 : x;
+}
+
+/**
+ * Bidirectional GLSL-compliant Hermite smoothstep (`0` at `edge0` -> `1` at `edge1`).
+ * Supports both ascending (`edge0 < edge1`) and descending (`edge0 > edge1`) thresholds
+ * without silently returning `0`.
+ */
+export function smoothstep(edge0: number, edge1: number, x: number): number {
+  const span = edge1 - edge0;
+  if (span === 0) return x < edge0 ? 0 : 1;
+  const denom = span > 0 ? Math.max(1e-12, span) : Math.min(-1e-12, span);
+  const t = clamp01((x - edge0) / denom);
+  return t * t * (3 - 2 * t);
+}
+
+/** Explicit monotonic falloff: `1` at `x <= inner`, smoothly decaying to `0` at `x >= outer` (`inner < outer`). */
+export function smoothFalloff(inner: number, outer: number, x: number): number {
+  if (outer <= inner) return x <= inner ? 1 : 0;
+  const t = clamp01((x - inner) / Math.max(1e-12, outer - inner));
+  return 1 - t * t * (3 - 2 * t);
+}
+
+/** Polynomial smooth-minimum (`smin`) with blend radius `k > 0`. */
+export function smin(a: number, b: number, k: number): number {
+  const kk = Math.max(1e-9, k);
+  const h = clamp01(0.5 + (0.5 * (b - a)) / kk);
+  return b * (1 - h) + a * h - kk * h * (1 - h);
+}
+
 /** Positive modulo: result in [0, m). */
 export function mod(x: number, m: number): number {
   const r = x - Math.floor(x / m) * m;

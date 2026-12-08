@@ -214,6 +214,23 @@ export interface CartridgeSurfaceSample {
   readonly albedoB?: number;
   /** Cast-shadow visibility: `0` = crisp umbra, `1` / `undefined` = sunlit. */
   readonly shadow?: number;
+  /** v14 G-buffer linear view depth (`0..1`, `0` = near, `1` = far). */
+  readonly depth?: number;
+  /** v14 `gObjPos` quantized rest/bind-pose surface coordinates (`0..65535`) & 1-sided screen derivatives. */
+  readonly objX?: number;
+  readonly objY?: number;
+  readonly objZ?: number;
+  readonly objDxX?: number;
+  readonly objDxY?: number;
+  readonly objDxZ?: number;
+  readonly objDyX?: number;
+  readonly objDyY?: number;
+  readonly objDyZ?: number;
+  /** v14 `SurfaceReliefPlate` physical micro-relief channels (`N_macro` stays pure on `nx,ny,nz`). */
+  readonly cavityAO?: number;
+  readonly microNx?: number;
+  readonly microNy?: number;
+  readonly inkCatch?: number;
 }
 
 /** Semantic `partId` of the focal accent part (sigil / impact star) every kernel paints in its accent. */

@@ -39,9 +39,13 @@ import {
   type TubeSpec,
   type Vec3,
 } from '@sakugra/contracts';
+import { HAKAMA, HAORI, SANDOGASA, SHIN_HANGA_PIECES, TABI_GETA, type ShinHangaMaterials, type ShinHangaPiece } from './attireShinHanga.ts';
 import { RING_KIND, rigIndex, tubeLength, tubeU, type LoftQuad, type LoftRingEx, type QuadShader } from './deform.ts';
 import { PART } from './humanoid.ts';
+import { QI } from './mathx.ts';
 import { boneXf, toWorld } from './rig.ts';
+
+export * from './attireShinHanga.ts';
 
 /** Shell layers must sit at least this far off the body, texels. */
 export const SHELL_MIN_OFFSET_TEXELS = 0.75;
@@ -466,6 +470,77 @@ export function appendSurfaceStroke(b: FrameSceneBuilder, preset: RigPreset, s: 
     b.stroke(a.p, c.p, { partId: part, occlusionGroup: tube.occlusion_group, materialId: s.material, layerPriority: s.layer_priority, partClass: tube.part_class, widthPx: s.width_px, flags: STROKE_FLAG.depth_test });
   }
   void preset;
+}
+
+// ------------------------------------------------------ shin-hanga presets
+
+/**
+ * Dress a humanoid in Shin-hanga pieces: paint / shell / attachment layers and pleat strokes go
+ * on the preset, the shell and attachment geometry into `extras` (rendered by appendShell /
+ * appendAttachment and the attireShader like every other layer).
+ */
+export function dressShinHanga(preset: RigPreset, extras: RigExtras, mats: ShinHangaMaterials, pieces: readonly ShinHangaPiece[] = SHIN_HANGA_PIECES): void {
+  const tube = (id: string): TubeSpec => {
+    const t = preset.tubes.find((x) => x.id === id);
+    if (!t) throw new Error(`no tube ${id}`);
+    return t;
+  };
+  const boneLen = (name: string): number => {
+    const b = preset.skeleton.bones.find((x) => x.name === name);
+    if (!b) throw new Error(`no bone ${name}`);
+    return b.length;
+  };
+  const u = (tid: string, at: readonly [string, number]): number => uAt(preset, tube(tid), at[0], at[1]);
+  const paint = (id: string, tid: string, u0: number, u1: number, material: number, priority: number): void => {
+    preset.layers.push({ id, kind: 'paint', tube: tid, material, u_range: [u0, u1], layer_priority: priority });
+  };
+  const crease = (id: string, tid: string, u0: number, u1: number, theta: number): void => {
+    preset.strokes.push({ id, tube: tid, points: [{ u: u0, theta_deg: theta }, { u: u1, theta_deg: theta }], width_px: 1, material: mats.crease, layer_priority: 5 });
+  };
+  const attach = (a: Omit<AttachmentSpec, 'rot' | 'cut_y' | 'occlusion_group' | 'part_class' | 'layer_priority'>): void => {
+    preset.layers.push({ id: a.id, kind: 'attachment', bone: a.bone, material: a.material, layer_priority: 4, part_class: PART_CLASS.attire });
+    extras.attachments.push({ ...a, rot: QI, cut_y: -1, occlusion_group: OCCLUSION_GROUP.attachment, part_class: PART_CLASS.attire, layer_priority: 4 });
+  };
+  const sides = [['Left', 'l'], ['Right', 'r']] as const;
+  const want = new Set(pieces);
+
+  if (want.has('sandogasa')) {
+    const headR = Math.max(...tube('trunk').rings.filter((r) => r.bone === 'Head').map((r) => Math.max(r.rx, r.rz)));
+    const brim = SANDOGASA.brimOfHeadR * headR;
+    attach({ id: 'sandogasa', bone: 'Head', shape: 'cone', pos: [0, SANDOGASA.seatAt * boneLen('Head'), 0], size: [brim, SANDOGASA.crownOfHeadR * headR, brim], material: mats.straw, part_id: PART.hair });
+  }
+  if (want.has('haori')) {
+    paint('haori_kosode', 'trunk', u('trunk', HAKAMA.waist), u('trunk', ['Neck', 0.3]), mats.kosode, 1);
+    const trunkLen = ['Hips', 'Spine', 'Chest', 'UpperChest', 'Neck', 'Head'].reduce((a, b) => a + boneLen(b), 0);
+    const skirt = HAORI.skirtOfUpperLeg * boneLen('LeftUpperLeg');
+    const [open0, open1] = HAORI.openFrontDeg;
+    preset.layers.push({ id: 'haori', kind: 'shell', tube: 'trunk', material: mats.coat, u_range: [-skirt / trunkLen, u('trunk', HAORI.top)], theta_range_deg: [open1, open0 + 360], offset_texels: HAORI.offsetTexels, hem_noise_px: 0, layer_priority: 3, part_class: PART_CLASS.attire, seed: 1 });
+    extras.shells.push({ id: 'haori', skirt_m: skirt, skirt_flare: HAORI.flare, skirt_rings: 3, drape_over: ['thigh_l', 'thigh_r'], part_id: PART.shell });
+    for (const [side, p] of sides) paint(`haori_sleeve_${p}`, `arm_${p}`, 0, u(`arm_${p}`, [`${side}${HAORI.sleeveTo[0]}`, HAORI.sleeveTo[1]]), mats.coat, 3);
+  }
+  if (want.has('hakama')) {
+    paint('hakama_seat', 'trunk', 0, u('trunk', HAKAMA.waist), mats.hakama, 2);
+    for (const [side, p] of sides) {
+      const hem = u(`leg_${p}`, [`${side}${HAKAMA.hem[0]}`, HAKAMA.hem[1]]);
+      paint(`hakama_leg_${p}`, `leg_${p}`, 0, hem, mats.hakama, 2);
+      const top = u(`leg_${p}`, [`${side}UpperLeg`, 0.15]);
+      HAKAMA.pleatThetasDeg.forEach((th, i) => crease(`hakama_pleat_${p}_${i}`, `leg_${p}`, top, hem, th));
+    }
+  }
+  if (want.has('tabi_geta')) {
+    for (const [side, p] of sides) {
+      const legId = `leg_${p}`;
+      paint(`tabi_${p}`, legId, u(legId, [`${side}${HAKAMA.hem[0]}`, HAKAMA.hem[1]]), 1, mats.tabi, 2);
+      // The split runs toward the big toe: the inner side is -X on the left foot, +X on the right.
+      crease(`tabi_split_${p}`, legId, u(legId, [`${side}Toes`, TABI_GETA.toeSplitFrom]), 1, 90 + (p === 'l' ? 1 : -1) * TABI_GETA.toeSplitInsetDeg);
+      const foot = tube(legId).rings.filter((r) => r.bone === `${side}Foot`);
+      const soleZ = Math.min(...foot.map((r) => r.offset[1] - r.rz));
+      const halfW = Math.max(...foot.map((r) => r.rx)) * TABI_GETA.getaWidthOfFoot;
+      const len = boneLen(`${side}Foot`);
+      const th = TABI_GETA.getaThicknessM;
+      attach({ id: `geta_${p}`, bone: `${side}Foot`, shape: 'ellipsoid', pos: [0, len * 0.55, soleZ - th / 2], size: [halfW, len * TABI_GETA.getaLengthOfFoot, th / 2], material: mats.geta, part_id: p === 'l' ? PART.foot_l : PART.foot_r });
+    }
+  }
 }
 
 export { OCCLUSION_GROUP };

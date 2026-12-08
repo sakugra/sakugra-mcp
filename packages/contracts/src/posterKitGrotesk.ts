@@ -28,6 +28,8 @@ export interface GroteskTextOptions {
   readonly weight?: number;
   /** Extra gap between glyphs as a fraction of the cap height (default `0.07`). */
   readonly trackingFrac?: number;
+  /** Optional legacy alias for tracking in em units. */
+  readonly trackingEm?: number;
   readonly orientation?: PosterOrientation;
   readonly variant?: GroteskVariant;
 }

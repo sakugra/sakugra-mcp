@@ -9,6 +9,7 @@ import { GATE_NAMES, LIGHT_SWEEP, sha256Hex, type ExportManifest, type ExportTel
 
 export * from './acousticSight.ts';
 export * from './gate9.ts';
+export * from './gate10Readability.ts';
 
 export interface ExportData {
   manifest: ExportManifest;
