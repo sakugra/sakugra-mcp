@@ -8,6 +8,7 @@
     "./gates": "./src/gates.ts",
     "./acousticSight": "./src/acousticSight.ts",
     "./doctor": "./src/doctor.ts",
+    "./musicGate": "./src/musicGate.ts",
     "./stripcheck": "./src/stripcheck.ts",
     "./run": "./src/run.ts",
     "./package.json": "./package.json"

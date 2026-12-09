@@ -25,3 +25,6 @@ export * from './sakugraIcons.ts';
 export * from './copperplateBrand.ts';
 export * from './posterKit.ts';
 export * from './styleCartridgeColor.ts';
+export * from './workflowStage.ts';
+export * from './sketchStroke.ts';
+export * from './music/index.ts';

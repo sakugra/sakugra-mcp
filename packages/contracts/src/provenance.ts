@@ -3,10 +3,11 @@
  *
  * Cryptographically pins every exported asset's SHA-256 digest, seed, Style Cartridge IDs,
  * and deterministic kernel lineage (`ai_generated_pixels: 0`, `diffusion_weights: false`,
- * `cloud_compute_usd: 0`) so creators and studios can prove 100% mathematical authorship.
+ * `cloud_compute_usd: 0`) as a technical record of process, not legal authorship or clearance.
  */
 import { sha256Hex, utf8 } from './sha256.ts';
 import { SCHEMA_VERSION } from './schemas.ts';
+import { verifyMusicReceipt, type SakugraMusicReceipt } from './music/receipt.ts';
 
 /** Asset format; must equal the path's file extension (case-insensitive). */
 export type ProvenanceAssetFormat =
@@ -112,10 +113,17 @@ export function createProvenanceReceipt(input: {
 }
 
 export function verifyProvenanceReceipt(
-  receipt: SakugraProvenanceReceipt,
+  receipt: SakugraProvenanceReceipt | SakugraMusicReceipt,
   fileBytesByPath?: Readonly<Record<string, Uint8Array>>,
 ): string[] {
+  if (!receipt || typeof receipt !== 'object') return ['receipt must be an object'];
+  if ((receipt as { receipt_version?: unknown }).receipt_version === '1.1.0') {
+    return verifyMusicReceipt(receipt as SakugraMusicReceipt, fileBytesByPath);
+  }
   const errors: string[] = [];
+  if (receipt.receipt_version !== '1.0.0') {
+    errors.push(`unexpected receipt_version "${String((receipt as { receipt_version?: unknown }).receipt_version)}"`);
+  }
   if (receipt.engine !== 'sakugra') errors.push(`unexpected engine "${String(receipt.engine)}"`);
   if (receipt.zero_ai_attestation.ai_generated_pixels !== 0) errors.push('ai_generated_pixels must be 0');
   if (receipt.zero_ai_attestation.diffusion_weights_loaded !== false) errors.push('diffusion_weights_loaded must be false');

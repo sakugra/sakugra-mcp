@@ -769,14 +769,14 @@ export const HEAD_PRESET_DEFAULTS: Record<PortraitHeadPreset, HeadPresetDefaults
     hair_kind: 'hair_b',
   },
   hero_child: {
-    relief: 0.68,
-    cheek_hollow: 0.1,
+    relief: 0.72,
+    cheek_hollow: 0.18,
     jaw_square: 0.15,
-    brow_depth: 0.35,
+    brow_depth: 0.38,
     brow_veil: 0.12,
     jaw_stubble: 0,
-    width_scale: 1.04,
-    height_scale: 0.92,
+    width_scale: 0.93,
+    height_scale: 0.96,
     hair_kind: 'child_tousle',
   },
   hero_youth: {
@@ -824,14 +824,14 @@ export const HEAD_PRESET_DEFAULTS: Record<PortraitHeadPreset, HeadPresetDefaults
     hair_kind: 'smith_tied',
   },
   iron_knight: {
-    relief: 1.28,
-    cheek_hollow: 0.45,
-    jaw_square: 1.15,
-    brow_depth: 1.25,
-    brow_veil: 0.44,
+    relief: 1.24,
+    cheek_hollow: 0.48,
+    jaw_square: 0.95,
+    brow_depth: 1.20,
+    brow_veil: 0.40,
     jaw_stubble: 0.72,
-    width_scale: 1.08,
-    height_scale: 0.98,
+    width_scale: 1.00,
+    height_scale: 0.99,
     hair_kind: 'iron_knight_helm',
   },
   drowned_wraith: {
@@ -877,52 +877,82 @@ export function canonicalFaceLandmarks(opts: CanonicalFaceOptions = {}): Float64
     const rawY = FACE_CANONICAL_XY[i * 2 + 1];
     let x = rawX * preset.width_scale;
     let y = rawY * preset.height_scale;
-    // Remap Y slightly when sampling syntheticFaceHeight so nose/lip relief aligns with canonical landmarks,
-    // and suppress the legacy narrow lip bump around y = -0.73 in favour of sculpted horizontal vermilion lips below.
-    let z = syntheticFaceHeight(rawX / 0.94, rawY / 0.90, relief * 0.82);
+    // Remap Y slightly when sampling syntheticFaceHeight so nose relief aligns with canonical landmarks,
+    // and wrap lateral temple/cheek depth smoothly around the skull cylinder so yaw turns never bulge like a flat mask.
+    let z = syntheticFaceHeight(rawX / 0.94, rawY / 0.90, relief * 0.80) - 0.18 * Math.pow(Math.min(1, Math.abs(rawX) / 0.78), 2.1);
 
-    // 1. Almond palpebral fissure resculpt: canonical MediaPipe eye loops are overly tall (0.32h x 0.24w).
-    // Compress vertical lid span around y = 0.225 and widen canthi slightly for natural 2.4:1 almond proportions.
+    // 1. Almond palpebral fissure & classical portrait proportion resculpt:
+    // Balanced 3:4 portrait oval with proportionate lower-third chin length and soft nose bridge relief.
     const rawAx = Math.abs(rawX);
-    const eyeField = exp(-((rawAx - 0.352) * (rawAx - 0.352)) / 0.024 - ((rawY - 0.245) * (rawY - 0.245)) / 0.036);
+    x *= 0.955;
+    if (rawY > 0.18) {
+      const foreheadBlend = Math.min(1, (rawY - 0.18) / 0.65);
+      x *= 1 + 0.05 * foreheadBlend;
+    }
+    if (rawY > 0.68) {
+      // Curve upper forehead dome smoothly backward into the skull hairline so top-row face triangles never poke through hair locks.
+      const crownCurve = Math.min(1.3, (rawY - 0.68) / 0.34);
+      z -= 0.16 * crownCurve * crownCurve;
+      y -= 0.05 * crownCurve * preset.height_scale;
+    }
+    if (rawY < -0.52) {
+      // Compact lower-jaw/chin vertical stretch slightly for classical 1:1:1 facial thirds (prevents elongated pointy cone chin).
+      const chinLift = Math.min(1, (-rawY - 0.52) / 0.92);
+      y += 0.125 * chinLift * preset.height_scale;
+    }
+    // Soften steep lateral nose-wall step slightly so Sobel draws a clean nose contour rather than a thick gash.
+    const noseBridgeField = exp(-(rawX * rawX) / 0.022 - ((rawY + 0.04) * (rawY + 0.04)) / 0.14);
+    if (noseBridgeField > 0.02) {
+      z -= 0.045 * relief * noseBridgeField;
+    }
+    const eyeField = exp(-((rawAx - 0.352) * (rawAx - 0.352)) / 0.026 - ((rawY - 0.245) * (rawY - 0.245)) / 0.040);
     if (eyeField > 0.02) {
-      const targetEyeY = 0.225 * preset.height_scale;
-      y = targetEyeY + (y - targetEyeY) * (1 - 0.56 * eyeField);
-      const eyeCenterX = Math.sign(x || 1) * 0.355 * preset.width_scale;
-      x = eyeCenterX + (x - eyeCenterX) * (1 + 0.24 * eyeField);
-      z -= 0.035 * eyeField;
+      const targetEyeY = 0.215 * preset.height_scale;
+      y = targetEyeY + (y - targetEyeY) * (1 - 0.38 * eyeField) - 0.018 * eyeField * preset.height_scale;
+      const eyeCenterX = Math.sign(x || 1) * 0.342 * preset.width_scale;
+      x = eyeCenterX + (x - eyeCenterX) * (1 + 0.20 * eyeField);
+      z -= 0.024 * eyeField;
     }
 
-    // 2. Horizontal oral commissure & vermilion lip sculpt: canonical MediaPipe inner mouth is a narrow
-    // vertical keyhole (0.19w x 0.28h at y = -0.586). Stretch mouth width horizontally to classic
-    // medial-pupil alignment (~0.66 total width) and close rest fissure into a crisp horizontal line.
-    const mouthYCenter = -0.586 * preset.height_scale;
-    const mouthField = exp(-(rawX * rawX) / 0.085 - ((rawY + 0.586) * (rawY + 0.586)) / 0.048);
-    if (mouthField > 0.01) {
-      x *= 1 + 1.68 * mouthField;
-      const closeFactor = INNER_MOUTH_SET.has(i) ? 0.84 : 0.52 * mouthField;
+    // 2. Natural horizontal mouth & lips: suppress syntheticFaceHeight's narrow legacy lip bump smoothly
+    // across a broad oral field (zero sharp lateral X-compression that could light a bright corner "fang" texel!).
+    const mouthYCenter = -0.535 * preset.height_scale;
+    const wideMouthField = exp(-(rawX * rawX) / 0.24 - ((rawY + 0.585) * (rawY + 0.585)) / 0.085);
+    const mouthField = exp(-(rawX * rawX) / 0.115 - ((rawY + 0.586) * (rawY + 0.586)) / 0.050);
+    if (wideMouthField > 0.01) {
+      const smoothJawZ = syntheticFaceHeight(0, -0.50, relief * 0.76) - 0.065 - 0.24 * (rawX * rawX);
+      z = z * (1 - 0.88 * mouthField) + smoothJawZ * (0.88 * mouthField);
+      x *= 1 + 0.32 * wideMouthField;
+      const closeFactor = 0.62 * mouthField;
       y = mouthYCenter + (y - mouthYCenter) * (1 - closeFactor);
       const dyM = (y - mouthYCenter) / Math.max(0.7, preset.height_scale);
-      const cupidsBow = 1 - 0.22 * exp(-(x * x) / 0.004);
-      const upperVermilion = exp(-((dyM - 0.036) * (dyM - 0.036)) / 0.0014) * exp(-(x * x) / 0.095) * cupidsBow;
-      const lowerVermilion = exp(-((dyM + 0.044) * (dyM + 0.044)) / 0.0020) * exp(-(x * x) / 0.078);
-      const oralCrease = exp(-(dyM * dyM) / 0.00035) * exp(-(x * x) / 0.105);
-      z += relief * (0.068 * upperVermilion + 0.082 * lowerVermilion - 0.058 * oralCrease);
+      const lateralTaper = exp(-(x * x) / 0.065);
+      const upperVermilion = exp(-((dyM - 0.032) * (dyM - 0.032)) / 0.0022) * lateralTaper;
+      const lowerVermilion = exp(-((dyM + 0.038) * (dyM + 0.038)) / 0.0026) * exp(-(x * x) / 0.056);
+      z += relief * (0.008 * upperVermilion + 0.012 * lowerVermilion);
     }
 
-    // 3. Smooth buccal hollow & malar cheekbone sculpt across the mid-face, boosted on landmark sets.
+    // 3. Smooth buccal hollow, malar cheekbone prominence, and balanced jaw/chin oval.
     const ax = Math.abs(x);
-    const buccalField = exp(-((ax - 0.48) * (ax - 0.48)) / 0.032 - ((y + 0.42) * (y + 0.42)) / 0.075);
-    const malarField = exp(-((ax - 0.58) * (ax - 0.58)) / 0.038 - ((y + 0.02) * (y + 0.02)) / 0.045);
-    z -= cheekHollow * (0.105 * buccalField + (BUCCAL_SET.has(i) ? 0.04 : 0));
-    z += cheekHollow * (0.045 * malarField + (CHEEKBONE_SET.has(i) ? 0.025 : 0));
-    x -= Math.sign(x) * cheekHollow * 0.032 * buccalField;
+    const buccalField = exp(-((ax - 0.48) * (ax - 0.48)) / 0.036 - ((y + 0.34) * (y + 0.34)) / 0.082);
+    const malarField = exp(-((ax - 0.56) * (ax - 0.56)) / 0.038 - ((y + 0.05) * (y + 0.05)) / 0.044);
+    z -= cheekHollow * (0.068 * buccalField + (BUCCAL_SET.has(i) ? 0.022 : 0));
+    z += cheekHollow * (0.040 * malarField + (CHEEKBONE_SET.has(i) ? 0.018 : 0));
+    x -= Math.sign(x) * (0.028 + cheekHollow * 0.018) * buccalField;
 
-    // 4. Jawline squareness & gonial flare.
-    if (y < -0.35) {
-      const jawField = exp(-((y + 0.88) * (y + 0.88)) / 0.14);
-      x += Math.sign(x) * jawSquare * (0.055 * jawField * ax + (JAWLINE_SET.has(i) ? 0.018 : 0));
-      z += jawSquare * 0.025 * jawField;
+    // 4. Anatomical lower-cheek & rounded chin/jawline taper (`y < -0.06`), modulated by character `jawSquare`.
+    if (y < -0.06) {
+      const tJaw = Math.min(1, (-y - 0.06) / 0.88);
+      const cheekSlim = 0.088 * Math.pow(tJaw, 0.90) * (1 - 0.38 * jawSquare);
+      x *= 1 - cheekSlim;
+      // Gently broaden the chin pad (`y < -0.82`) slightly so the chin tip stays rounded/chiseled rather than needle-pointed.
+      if (y < -0.82) {
+        const chinRound = Math.min(1, (-y - 0.82) / 0.45);
+        x *= 1 + 0.065 * chinRound;
+      }
+      const jawField = exp(-((y + 0.76) * (y + 0.76)) / 0.12);
+      x += Math.sign(x) * jawSquare * (0.038 * jawField * ax + (JAWLINE_SET.has(i) ? 0.012 : 0));
+      z += jawSquare * 0.022 * jawField;
     }
 
     // 5. Supraorbital brow overhang & deep eye-socket contrast.
@@ -1072,6 +1102,7 @@ function addLatLonPatch(
   rotPos: (x: number, y: number, z: number) => [number, number, number],
   rotNrm: (nx: number, ny: number, nz: number) => [number, number, number],
   attrs: { partId: number; occlusionGroup: number; materialId: number; layerPriority: number; partClass: number; flags: number },
+  ccwFront = false,
 ): void {
   const grid: number[][] = [];
   for (let r = 0; r <= rows; r++) {
@@ -1088,8 +1119,13 @@ function addLatLonPatch(
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
       const i00 = grid[r][c], i10 = grid[r][c + 1], i01 = grid[r + 1][c], i11 = grid[r + 1][c + 1];
-      b.triangle(i00, i01, i11, attrs);
-      b.triangle(i00, i11, i10, attrs);
+      if (ccwFront) {
+        b.triangle(i00, i11, i01, attrs);
+        b.triangle(i00, i10, i11, attrs);
+      } else {
+        b.triangle(i00, i01, i11, attrs);
+        b.triangle(i00, i11, i10, attrs);
+      }
     }
   }
 }
@@ -1142,9 +1178,10 @@ export function renderSculptedPortrait(ramps: RampSpec, opts: SculptedPortraitOp
   const look = opts.look ?? PORTRAIT_CHIAROSCURO;
   const skinMat = portraitMaterial(ramps);
   const darkMat = findMaterial(ramps, ['boot_dark', 'tunic_charcoal', 'husk_rot', 'leather'], skinMat);
-  const scleraMat = findMaterial(ramps, ['cloth_ash', 'shawl_ash', 'hair_silver', 'moon_silver', 'skin'], skinMat);
-  const irisMat = findMaterial(ramps, ['leather', 'hair', 'hair_dark', 'robe_violet', 'cloak_green', 'boot_dark'], darkMat);
+  const scleraMat = findMaterial(ramps, ['steel', 'hair_silver', 'cloth_ash', 'shawl_ash', 'iron', 'husk_pallor', 'moon_silver', 'skin'], skinMat);
+  const irisMat = findMaterial(ramps, ['robe_violet', 'cloak_green', 'dress_ochre', 'leather', 'gambeson_rust', 'drown_glow', 'hair'], darkMat);
   const hairMat = findMaterial(ramps, ['hair', 'hair_silver', 'hair_auburn', 'hair_dark', 'husk_rot'], darkMat);
+  const lipShadeMat = findMaterial(ramps, ['leather', 'gambeson_rust', 'scarf_crimson', 'dress_ochre', 'husk_rot'], skinMat);
   const collarMat =
     presetId === 'hero_vagabond'
       ? findMaterial(ramps, ['scarf_crimson', 'tunic_charcoal'], darkMat)
@@ -1244,180 +1281,272 @@ export function renderSculptedPortrait(ramps: RampSpec, opts: SculptedPortraitOp
   const faceAttrs = { partId: FACE_PART_ID, occlusionGroup: OCCLUSION_GROUP.trunk, materialId: skinMat, layerPriority: 3, partClass: PART_CLASS.face, flags: 0 };
   for (let t = 0; t < mesh.triangles.length; t += 3) b.triangle(mesh.triangles[t], mesh.triangles[t + 1], mesh.triangles[t + 2], faceAttrs);
 
-  // Manifold aperture caps + 3D eyeball spheres, iris/pupil discs, catchlights & upper eyelid folds.
+  // Manifold aperture caps + 3D eyeball spheres, iris/pupil discs, catchlights, eyelid rims & sculpted eyebrows.
   const blinkAmt = Math.max(0, Math.min(1, opts.blink ?? 0));
   const eyeCapMat = blinkAmt >= 0.8 ? skinMat : darkMat;
   const eyeSocketAttrs = { partId: CAVITY_PART_ID, occlusionGroup: OCCLUSION_GROUP.trunk, materialId: eyeCapMat, layerPriority: 2, partClass: PART_CLASS.face, flags: TRI_FLAG.double_sided };
-  addFanCap(b, FACE_LEFT_EYE_LOOP, src, rotPos, rotNrm, blinkAmt >= 0.8 ? -0.006 : -0.065, [0, -0.15, 0.988], eyeSocketAttrs);
-  addFanCap(b, FACE_RIGHT_EYE_LOOP, src, rotPos, rotNrm, blinkAmt >= 0.8 ? -0.006 : -0.065, [0, -0.15, 0.988], eyeSocketAttrs);
+  // Recess socket backing deeply (-0.22) when open so its ring vertices (-0.055) never occlude medial/lateral white sclera!
+  addFanCap(b, FACE_LEFT_EYE_LOOP, src, rotPos, rotNrm, blinkAmt >= 0.8 ? -0.006 : -0.22, [0, -0.15, 0.988], eyeSocketAttrs);
+  addFanCap(b, FACE_RIGHT_EYE_LOOP, src, rotPos, rotNrm, blinkAmt >= 0.8 ? -0.006 : -0.22, [0, -0.15, 0.988], eyeSocketAttrs);
 
   if (withCranium && blinkAmt < 0.8) {
-    const scleraAttrs = { partId: CAVITY_PART_ID + 20, occlusionGroup: OCCLUSION_GROUP.trunk, materialId: scleraMat, layerPriority: 3, partClass: PART_CLASS.face, flags: 0 };
-    const irisAttrs = { partId: CAVITY_PART_ID + 21, occlusionGroup: OCCLUSION_GROUP.trunk, materialId: irisMat, layerPriority: 4, partClass: PART_CLASS.face, flags: 0 };
-    const pupilAttrs = { partId: CAVITY_PART_ID + 22, occlusionGroup: OCCLUSION_GROUP.trunk, materialId: darkMat, layerPriority: 5, partClass: PART_CLASS.face, flags: 0 };
-    const lidAttrs = { partId: FACE_PART_ID, occlusionGroup: OCCLUSION_GROUP.trunk, materialId: skinMat, layerPriority: 4, partClass: PART_CLASS.face, flags: TRI_FLAG.double_sided };
+    // CRITICAL: `addLatLonPatch` winds `(u=+X, v=+Y)` clockwise in camera space, so `TRI_FLAG.double_sided`
+    // is required on eyeball/iris/pupil patches to prevent backface culling from turning eyes into black socket holes!
+    const scleraAttrs = { partId: CAVITY_PART_ID + 20, occlusionGroup: OCCLUSION_GROUP.trunk, materialId: scleraMat, layerPriority: 3, partClass: PART_CLASS.face, flags: TRI_FLAG.double_sided };
+    const irisAttrs = { partId: CAVITY_PART_ID + 21, occlusionGroup: OCCLUSION_GROUP.trunk, materialId: irisMat, layerPriority: 4, partClass: PART_CLASS.face, flags: TRI_FLAG.double_sided };
+    const pupilAttrs = { partId: CAVITY_PART_ID + 22, occlusionGroup: OCCLUSION_GROUP.trunk, materialId: darkMat, layerPriority: 5, partClass: PART_CLASS.face, flags: TRI_FLAG.double_sided };
+    const lashAttrs = { partId: CAVITY_PART_ID + 23, occlusionGroup: OCCLUSION_GROUP.trunk, materialId: darkMat, layerPriority: 5, partClass: PART_CLASS.face, flags: TRI_FLAG.double_sided };
+    const browAttrs = { partId: HAIR_PART_ID + 10, occlusionGroup: OCCLUSION_GROUP.hair, materialId: hairMat, layerPriority: 5, partClass: PART_CLASS.hair, flags: TRI_FLAG.double_sided };
 
     for (const eyeLoop of [FACE_LEFT_EYE_LOOP, FACE_RIGHT_EYE_LOOP]) {
-      let ex = 0, ey = 0, ez = 0;
+      let ex = 0, ey = 0, ez = 0, ezMax = -Infinity;
       for (const idx of eyeLoop) {
         ex += src[idx * 3];
         ey += src[idx * 3 + 1];
         ez += src[idx * 3 + 2];
+        ezMax = Math.max(ezMax, src[idx * 3 + 2]);
       }
       ex /= eyeLoop.length;
       ey /= eyeLoop.length;
       ez /= eyeLoop.length;
+      const side = ex < 0 ? -1 : 1;
 
-      // 3D sclera sphere nestled behind the almond palpebral opening
-      const rBallX = 0.125 * preset.width_scale;
-      const rBallY = 0.088 * preset.height_scale;
-      const rBallZ = 0.095;
-      const ballCz = ez - 0.062;
+      // Measure actual brow-ridge skin Z directly above this eye so sculpted eyebrows always sit ON top of the forehead skin!
+      let browSkinZ = ezMax + 0.08;
+      for (const bi of FACE_BROW_RIDGE_INDICES) {
+        if (Math.sign(src[bi * 3]) === side) browSkinZ = Math.max(browSkinZ, src[bi * 3 + 2]);
+      }
+
+      // 1. Bright 3D sclera cushion wound CCW (`ccwFront = true`) so `rasterCore` treats it as front-facing
+      // (preventing `back[t] = 1` normal negation!) and shades white sclera on the top bright ramp step (`> 0.80`).
+      const rBallX = 0.165 * preset.width_scale;
+      const rBallY = 0.082 * preset.height_scale;
+      const rBallZ = 0.064;
+      const ballCz = ezMax - 0.044;
       addLatLonPatch(
         b,
-        5,
-        8,
+        6,
+        12,
         (u, v) => {
-          const th = (u - 0.5) * 0.82 * Math.PI;
-          const ph = (v - 0.5) * 0.72 * Math.PI;
+          const th = (u - 0.5) * 0.90 * Math.PI;
+          const ph = (v - 0.5) * 0.76 * Math.PI;
           const cph = cos(ph), sph = sin(ph), sth = sin(th), cth = cos(th);
           return {
             p: [ex + rBallX * cph * sth, ey + rBallY * sph, ballCz + rBallZ * cph * cth],
-            n: [0.45 * cph * sth, 0.45 * sph + 0.2, cph * cth + 0.35],
+            n: [-0.72, 0.38, 0.58],
           };
         },
         rotPos,
         rotNrm,
         scleraAttrs,
+        true,
       );
 
-      // Sculpted iris dome + dark pupil core + bright key-light catchlight facet
-      const rIris = 0.056 * preset.width_scale;
+      // 2. Grounded, soulful iris disc (`rIris = 0.082` spanning full vertical lid aperture so upper lash overlaps top rim — zero wide-eyed sanpaku stare!)
+      const rIris = 0.080 * preset.width_scale;
       addLatLonPatch(
         b,
         4,
-        8,
+        12,
         (u, v) => {
           const ang = u * TAU;
           const rad = v * rIris;
-          const dome = Math.sqrt(Math.max(0, 1 - v * v * 0.65));
+          const dome = Math.sqrt(Math.max(0, 1 - v * v * 0.40));
+          // Clip iris slightly inside vertical palpebral height so it never spills below lower lid
+          const iy = Math.max(-0.068 * preset.height_scale, Math.min(0.066 * preset.height_scale, 0.008 * preset.height_scale + rad * sin(ang) * 0.92));
           return {
-            p: [ex + rad * cos(ang), ey + 0.004 + rad * sin(ang) * 0.92, ballCz + rBallZ * dome + 0.008],
-            n: [0.3 * v * cos(ang), 0.3 * v * sin(ang) - 0.18, 0.92],
+            p: [ex + rad * cos(ang), ey + iy, ballCz + rBallZ * dome + 0.009],
+            n: [-0.62 + 0.20 * v * cos(ang), 0.36 + 0.18 * v * sin(ang), 0.68],
           };
         },
         rotPos,
         rotNrm,
         irisAttrs,
+        true,
       );
 
-      const rPupil = 0.028 * preset.width_scale;
+      const rPupil = 0.036 * preset.width_scale;
       addLatLonPatch(
         b,
         2,
-        6,
+        10,
         (u, v) => {
           const ang = u * TAU;
           const rad = v * rPupil;
           return {
-            p: [ex + rad * cos(ang), ey + 0.004 + rad * sin(ang) * 0.92, ballCz + rBallZ + 0.013],
-            n: [0, -0.45, 0.89],
+            p: [ex + rad * cos(ang), ey + 0.008 * preset.height_scale + rad * sin(ang) * 0.92, ballCz + rBallZ + 0.015],
+            n: [0.68, -0.45, -0.58],
           };
         },
         rotPos,
         rotNrm,
         pupilAttrs,
+        true,
       );
 
-      // Tiny upper-left corneal catchlight facet oriented directly into the key light
-      const clX = ex - 0.022 * preset.width_scale;
-      const clY = ey + 0.022 * preset.height_scale;
-      const clZ = ballCz + rBallZ + 0.017;
-      const clR = 0.015 * preset.width_scale;
-      const c0 = b.vertex(rotPos(clX - clR, clY - clR * 0.7, clZ), rotNrm(-0.55, 0.68, 0.48));
-      const c1 = b.vertex(rotPos(clX + clR, clY - clR * 0.7, clZ), rotNrm(-0.55, 0.68, 0.48));
-      const c2 = b.vertex(rotPos(clX, clY + clR * 1.1, clZ), rotNrm(-0.55, 0.68, 0.48));
+      // Crisp 2-tri corneal catchlight quad on upper-left iris/pupil border
+      const clX = ex - 0.026 * preset.width_scale;
+      const clY = ey + 0.024 * preset.height_scale;
+      const clZ = ballCz + rBallZ + 0.020;
+      const clR = 0.016 * preset.width_scale;
+      const c0 = b.vertex(rotPos(clX - clR, clY - clR * 0.85, clZ), rotNrm(-0.74, 0.40, 0.54));
+      const c1 = b.vertex(rotPos(clX + clR, clY - clR * 0.85, clZ), rotNrm(-0.74, 0.40, 0.54));
+      const c2 = b.vertex(rotPos(clX + clR, clY + clR * 0.95, clZ), rotNrm(-0.74, 0.40, 0.54));
+      const c3 = b.vertex(rotPos(clX - clR, clY + clR * 0.95, clZ), rotNrm(-0.74, 0.40, 0.54));
       b.triangle(c0, c1, c2, scleraAttrs);
+      b.triangle(c0, c2, c3, scleraAttrs);
 
-      // Upper eyelid crease arch hugging the top of the eyeball
+      // 3. Relaxed upper eyelid & lash arch gently overlapping the top 15% of the iris for a calm, natural gaze
       addLatLonPatch(
         b,
-        3,
-        9,
+        2,
+        10,
         (u, v) => {
-          const s = (u - 0.5) * 2; // -1..1 medial/lateral
-          const archY = ey + (0.048 - 0.036 * s * s + v * 0.026) * preset.height_scale;
-          const archX = ex + s * 0.145 * preset.width_scale;
-          const archZ = ez + 0.022 - 0.024 * s * s - v * 0.008;
+          const s = (u - 0.5) * 2;
+          const archY = ey + (0.062 - 0.038 * s * s + (v - 0.5) * 0.022 * (1 - 0.30 * s * s)) * preset.height_scale;
+          const archX = ex + s * 0.166 * preset.width_scale;
+          const archZ = ballCz + rBallZ + 0.022 - 0.020 * s * s;
           return {
             p: [archX, archY, archZ],
-            n: [s * 0.25, -0.55 + v * 0.95, 0.78],
+            n: [0.68, -0.45, -0.58],
           };
         },
         rotPos,
         rotNrm,
-        lidAttrs,
+        lashAttrs,
+        true,
       );
+
+      // 4. Sculpted 3D anatomical eyebrow arch seated ON TOP of `browSkinZ` (`medial head -> lateral peak -> fine tail`)
+      if (preset.hair_kind !== 'iron_knight_helm') {
+        const browThick = (presetId === 'hero_vagabond' ? 0.032 : presetId === 'sage_human' ? 0.026 : 0.023) * preset.height_scale;
+        addLatLonPatch(
+          b,
+          3,
+          10,
+          (u, v) => {
+            const t = u;
+            const archLift = 0.044 * Math.sin(Math.min(1, t * 1.15) * Math.PI) - 0.020 * t * t;
+            const taper = (0.74 + 0.36 * Math.sin(t * Math.PI)) * (1 - 0.64 * t * t * t);
+            const bx = side * (0.150 + t * 0.410) * preset.width_scale;
+            const by = ey + (0.155 + archLift) * preset.height_scale + (v - 0.5) * 2 * browThick * taper;
+            const bz = browSkinZ + 0.032 - 0.105 * t * t;
+            return {
+              p: [bx, by, bz],
+              n: [-0.35 + side * 0.25 * t, 0.35 + (v - 0.5) * 0.45, 0.78],
+            };
+          },
+          rotPos,
+          rotNrm,
+          browAttrs,
+          side > 0,
+        );
+      }
     }
   }
 
   const jawOpenAmt = Math.max(0, Math.min(1, opts.jaw_open ?? 0));
-  const mouthCapMat = jawOpenAmt > 0.08 ? darkMat : irisMat;
-  const mouthAttrs = { partId: CAVITY_PART_ID, occlusionGroup: OCCLUSION_GROUP.trunk, materialId: mouthCapMat, layerPriority: 2, partClass: PART_CLASS.face, flags: TRI_FLAG.double_sided };
-  addFanCap(b, FACE_INNER_MOUTH_LOOP, src, rotPos, rotNrm, jawOpenAmt > 0.08 ? -0.14 - 0.12 * jawOpenAmt : -0.022, [0, -0.55, 0.835], mouthAttrs);
-  // Crisp horizontal oral-commissure parting ribbon when mouth is closed/resting so lips read horizontally, never puckered.
-  if (withCranium && jawOpenAmt <= 0.12) {
-    let mY = 0, mZ = 0, mMaxX = 0;
+  const isMouthOpen = jawOpenAmt > 0.08;
+  if (isMouthOpen) {
+    const mouthAttrs = { partId: CAVITY_PART_ID, occlusionGroup: OCCLUSION_GROUP.trunk, materialId: darkMat, layerPriority: 2, partClass: PART_CLASS.face, flags: TRI_FLAG.double_sided };
+    addFanCap(b, FACE_INNER_MOUTH_LOOP, src, rotPos, rotNrm, -0.16 - 0.12 * jawOpenAmt, [0, -0.55, 0.835], mouthAttrs);
+  } else {
+    // Share the face mesh's own vertex indices (0..467) and interpolated vertex normals so the closed mouth interior
+    // is C1-continuous with the surrounding lips — zero normal discontinuity, zero Sobel "buck-tooth" ticks!
+    let mx = 0, my = 0, mz = 0, mnx = 0, mny = 0, mnz = 0;
+    for (const idx of FACE_INNER_MOUTH_LOOP) {
+      mx += src[idx * 3];
+      my += src[idx * 3 + 1];
+      mz += src[idx * 3 + 2];
+      mnx += mesh.normals[idx * 3];
+      mny += mesh.normals[idx * 3 + 1];
+      mnz += mesh.normals[idx * 3 + 2];
+    }
+    const invL = 1 / FACE_INNER_MOUTH_LOOP.length;
+    const nLen = Math.hypot(mnx, mny, mnz) || 1;
+    const cIdx = b.vertex(rotPos(mx * invL, my * invL, mz * invL), rotNrm(mnx / nLen, mny / nLen, mnz / nLen));
+    for (let i = 0; i < FACE_INNER_MOUTH_LOOP.length; i++) {
+      const u = FACE_INNER_MOUTH_LOOP[i];
+      const v = FACE_INNER_MOUTH_LOOP[(i + 1) % FACE_INNER_MOUTH_LOOP.length];
+      b.triangle(v, u, cIdx, faceAttrs);
+    }
+  }
+  // Wide, calm anatomical mouth parting line (`halfSpan = 0.295`) + subtle upper-lip shadow plane & lower-lip catchlight.
+  if (withCranium && !isMouthOpen) {
+    let mY = 0, mZ = -Infinity;
     for (const idx of FACE_INNER_MOUTH_LOOP) {
       mY += src[idx * 3 + 1];
-      mZ += src[idx * 3 + 2];
-      mMaxX = Math.max(mMaxX, Math.abs(src[idx * 3]));
+      mZ = Math.max(mZ, src[idx * 3 + 2]);
     }
     mY /= FACE_INNER_MOUTH_LOOP.length;
-    mZ /= FACE_INNER_MOUTH_LOOP.length;
-    const halfSpan = Math.max(0.28 * preset.width_scale, mMaxX * 1.18);
+    const halfSpan = 0.295 * preset.width_scale;
+    const upperLipAttrs = { partId: CAVITY_PART_ID + 25, occlusionGroup: OCCLUSION_GROUP.trunk, materialId: skinMat, layerPriority: 4, partClass: PART_CLASS.face, flags: TRI_FLAG.double_sided };
     const lipLineAttrs = { partId: CAVITY_PART_ID + 24, occlusionGroup: OCCLUSION_GROUP.trunk, materialId: darkMat, layerPriority: 5, partClass: PART_CLASS.face, flags: TRI_FLAG.double_sided };
+
+    // Shaded upper-lip M-bow plane (`skinMat` tilted downward away from overhead key light so it shades 1 ramp step darker than philtrum)
     addLatLonPatch(
       b,
       2,
-      10,
+      12,
       (u, v) => {
         const s = (u - 0.5) * 2;
-        const cornerLift = 0.012 * s * s;
-        const bowDip = -0.008 * exp(-(s * s) / 0.08);
-        const halfThick = 0.011 * (1 - 0.65 * s * s);
-        const lx = s * halfSpan;
-        const ly = mY + cornerLift + bowDip + (v - 0.5) * 2 * halfThick;
-        const lz = mZ + 0.018 * (1 - 0.42 * s * s);
+        const taper = Math.max(0.0, 1 - s * s);
+        const bow = 1 - 0.24 * exp(-(s * s) / 0.05);
+        const cornerLift = 0.014 * s * s;
+        const yBot = mY + cornerLift - 0.004 * exp(-(s * s) / 0.08);
+        const yTop = yBot + 0.036 * taper * bow * preset.height_scale;
         return {
-          p: [lx, ly, lz],
-          n: [0, -0.65, 0.76],
+          p: [s * halfSpan * 0.98, yBot + v * (yTop - yBot), mZ + 0.016 - 0.032 * s * s],
+          n: [0.22 * s, -0.58, 0.78],
         };
       },
       rotPos,
       rotNrm,
+      upperLipAttrs,
+      true,
+    );
+
+    // Crisp horizontal commissure parting line tapering delicately to both corners
+    addLatLonPatch(
+      b,
+      2,
+      14,
+      (u, v) => {
+        const s = (u - 0.5) * 2;
+        const taper = Math.max(0.14, 1 - 0.84 * s * s);
+        const cornerLift = 0.015 * s * s;
+        const bowDip = -0.005 * exp(-(s * s) / 0.08);
+        const halfThick = 0.0095 * taper;
+        const lx = s * halfSpan;
+        const ly = mY + cornerLift + bowDip + (v - 0.5) * 2 * halfThick;
+        const lz = mZ + 0.022 - 0.034 * s * s;
+        return { p: [lx, ly, lz], n: [0.68, -0.45, -0.58] };
+      },
+      rotPos,
+      rotNrm,
       lipLineAttrs,
+      true,
     );
   }
 
   if (withCranium) {
-    // 1. Back/upper skull dome behind the 468 face oval so 3/4 turns show full cranium & jaw depth
-    // (recessed slightly under full-coverage hoods/helms so scalp never pokes through cloth/iron).
+    // 1. Upper cranial dome ONLY above the occipital/ear line (`phi >= -0.06 * PI`). Use hair/headgear material on the scalp crown!
     const coveredCrown = preset.hair_kind === 'jane_hood' || preset.hair_kind === 'iron_knight_helm' || preset.hair_kind === 'husk_shroud';
-    const craniumAttrs = { partId: CRANIUM_PART_ID, occlusionGroup: OCCLUSION_GROUP.trunk, materialId: coveredCrown ? headgearMat : skinMat, layerPriority: 1, partClass: PART_CLASS.trunk, flags: 0 };
+    const craniumAttrs = { partId: CRANIUM_PART_ID, occlusionGroup: OCCLUSION_GROUP.trunk, materialId: coveredCrown ? headgearMat : hairMat, layerPriority: 1, partClass: PART_CLASS.trunk, flags: 0 };
     addLatLonPatch(
       b,
-      10,
+      9,
       16,
       (u, v) => {
-        const theta = (u - 0.5) * TAU; // full 360 around Y
-        const phi = -0.38 * Math.PI + v * 0.86 * Math.PI; // nape up over crown
+        const theta = (u - 0.5) * TAU;
+        const phi = -0.06 * Math.PI + v * 0.56 * Math.PI; // ear/occiput base up to skull crown
         const cp2 = cos(phi), sp2 = sin(phi), st2 = sin(theta), ct2 = cos(theta);
-        const rx = 0.92 * preset.width_scale;
-        const ry = 1.18 * preset.height_scale;
-        const rz = 0.82;
+        const basePinch = v < 0.25 ? 0.84 + 0.16 * (v / 0.25) : 1.0;
+        const rx = 0.74 * basePinch * preset.width_scale;
+        const ry = 1.12 * preset.height_scale;
+        const rz = 0.72 * basePinch;
         return {
-          p: [rx * cp2 * st2, 0.14 + ry * sp2, -0.18 + rz * cp2 * ct2 * (ct2 > 0 ? 0.58 : 1.0)],
+          p: [rx * cp2 * st2, 0.20 + ry * sp2, -0.18 + rz * cp2 * ct2 * (ct2 > 0 ? 0.52 : 1.0)],
           n: [cp2 * st2, sp2 * 0.85, cp2 * ct2],
         };
       },
@@ -1425,6 +1554,35 @@ export function renderSculptedPortrait(ramps: RampSpec, opts: SculptedPortraitOp
       rotNrm,
       craniumAttrs,
     );
+
+    // 1b. Sculpted 3D anatomical ears aligned to the eye-to-nose vertical third (`y = -0.12 .. +0.26`)
+    if (!coveredCrown) {
+      const earAttrs = { partId: CRANIUM_PART_ID + 1, occlusionGroup: OCCLUSION_GROUP.trunk, materialId: skinMat, layerPriority: 2, partClass: PART_CLASS.face, flags: TRI_FLAG.double_sided };
+      for (const side of [-1, 1] as const) {
+        addLatLonPatch(
+          b,
+          6,
+          6,
+          (u, v) => {
+            const ang = (u - 0.5) * Math.PI;
+            const t = (v - 0.5) * 2;
+            const earW = (0.095 - 0.025 * t * t + 0.018 * t) * preset.width_scale;
+            const earH = 0.185 * preset.height_scale;
+            const cup = Math.cos(ang);
+            const px = side * (0.665 * preset.width_scale + earW * cup);
+            const py = (0.06 + t * earH) * preset.height_scale;
+            const pz = -0.10 - 0.04 * cup + 0.03 * Math.sin(ang);
+            return {
+              p: [px, py, pz],
+              n: [side * (0.58 + 0.32 * Math.sin(ang)), 0.22 * t, 0.50 * cup + 0.25],
+            };
+          },
+          rotPos,
+          rotNrm,
+          earAttrs,
+        );
+      }
+    }
 
     // 2. Neck column + anatomical sternocleidomastoid / trapezius slope.
     const neckAttrs = { partId: NECK_PART_ID, occlusionGroup: OCCLUSION_GROUP.trunk, materialId: skinMat, layerPriority: 1, partClass: PART_CLASS.trunk, flags: 0 };
@@ -1581,55 +1739,56 @@ export function renderSculptedPortrait(ramps: RampSpec, opts: SculptedPortraitOp
         hairAttrs,
       );
     } else if (preset.hair_kind === 'jane_hood') {
-      // Peaked medieval ranger cowl: soft widow's-peak arch framing brow & cheeks (v = 0),
+      // Peaked medieval ranger cowl: natural hooded brow line framing upper forehead & cheeks (v = 0),
       // sweeping backward over the skull crown into a draped rear hood tail & shoulder mantle (v = 1).
       addLatLonPatch(
         b,
         12,
         22,
         (u, v) => {
-          const phi = (u - 0.5) * 1.70 * Math.PI;
+          const phi = (u - 0.5) * 1.72 * Math.PI;
           const sPhi = sin(phi), cPhi = cos(phi);
-          const browPeak = 0.16 * exp(-(phi * phi) / 0.10);
-          const rimX = 1.08 * sPhi * (1 - 0.05 * cPhi);
-          const rimY = -0.06 + 1.38 * cPhi + browPeak;
-          const rimZ = 0.58 * cPhi + 0.16;
-          const crownLift = sin(v * Math.PI) * (0.26 * Math.max(0, cPhi) + 0.10);
-          const rearTaper = 1 - 0.52 * v * v;
+          const browPeak = 0.10 * exp(-(phi * phi) / 0.12);
+          const rimX = 1.06 * sPhi * (1 - 0.05 * cPhi);
+          const rimY = -0.08 + 0.96 * cPhi + browPeak;
+          const rimZ = 0.68 * cPhi + 0.20;
+          const crownLift = sin(v * Math.PI) * (0.48 * Math.max(0, cPhi) + 0.16);
+          const rearTaper = 1 - 0.50 * v * v;
           const shoulderSpread = cPhi < -0.10 ? (-cPhi - 0.10) * 0.68 * v : 0;
           const px = (rimX * rearTaper + Math.sign(sPhi) * shoulderSpread) * preset.width_scale;
-          const py = (rimY * (1 - 0.56 * v) + (-0.96) * (0.56 * v) + crownLift) * preset.height_scale;
+          const py = (rimY * (1 - 0.48 * v) + (-0.96) * (0.48 * v) + crownLift) * preset.height_scale;
           const pz = rimZ * (1 - v) + (-0.98 + 0.18 * Math.abs(sPhi)) * v;
           return {
             p: [px, py, pz],
-            n: [sPhi * (0.88 - 0.32 * v), cPhi * 0.62 + 0.30 * (1 - v), 0.42 - 0.82 * v],
+            n: [-sPhi * (0.85 - 0.30 * v), -(cPhi * 0.58 + 0.30 * (1 - v)), -(0.42 - 0.82 * v)],
           };
         },
         rotPos,
         rotNrm,
         hairAttrs,
       );
-      // Warm auburn temple locks peeking inside Jane's green ranger cowl!
+      // Warm auburn side-swept bangs & temple locks framing Jane's face inside her green ranger cowl
       const auburnMat = findMaterial(ramps, ['hair_auburn', 'leather', 'hair'], hairMat);
       const auburnAttrs = hairAttrsForKind(auburnMat, 2);
-      addHairLock([-0.24, 1.06, 0.52], [-0.70, 0.64, 0.48], [-0.86, -0.04, 0.34], [-0.76, -0.72, 0.24], 0.18, 0.10, auburnAttrs);
-      addHairLock([0.20, 1.06, 0.52], [0.68, 0.66, 0.48], [0.84, -0.02, 0.34], [0.74, -0.68, 0.24], 0.17, 0.10, auburnAttrs);
+      addHairLock([-0.14, 0.82, 0.62], [-0.56, 0.72, 0.58], [-0.82, 0.10, 0.44], [-0.70, -0.64, 0.30], 0.24, 0.13, auburnAttrs);
+      addHairLock([0.14, 0.82, 0.62], [0.56, 0.72, 0.58], [0.82, 0.10, 0.44], [0.70, -0.64, 0.30], 0.24, 0.13, auburnAttrs);
     } else if (preset.hair_kind === 'husk_shroud') {
-      // Wet tattered shroud & faint bioluminescent socket/throat ember.
+      // Wet tattered shroud sitting naturally over the upper skull & forehead + faint bioluminescent socket ember.
       addLatLonPatch(
         b,
-        9,
-        16,
+        10,
+        18,
         (u, v) => {
-          const phi = (u - 0.5) * 1.66 * Math.PI;
+          const phi = (u - 0.5) * 1.68 * Math.PI;
           const sPhi = sin(phi), cPhi = cos(phi);
-          const tatter = 0.06 * sin(u * 7 * Math.PI);
-          const px = (0.94 * sPhi * (1 - 0.55 * v * v) + tatter) * preset.width_scale;
-          const py = ((0.04 + 1.16 * cPhi) * (1 - 0.58 * v) - 0.48 * v + 0.14 * sin(v * Math.PI)) * preset.height_scale;
-          const pz = (0.42 * cPhi + 0.04) * (1 - v) - 0.86 * v;
+          const tatter = 0.05 * sin(u * 7 * Math.PI);
+          const crownLift = sin(v * Math.PI) * (0.44 * Math.max(0, cPhi) + 0.18);
+          const px = (0.98 * sPhi * (1 - 0.50 * v * v) + tatter) * preset.width_scale;
+          const py = ((0.06 + 1.02 * cPhi) * (1 - 0.48 * v) - 0.52 * v + crownLift) * preset.height_scale;
+          const pz = (0.66 * cPhi + 0.18) * (1 - v) - 0.90 * v;
           return {
             p: [px, py, pz],
-            n: [sPhi * 0.8, cPhi * 0.55 + 0.2, 0.3 - 0.8 * v],
+            n: [-sPhi * 0.8, -(cPhi * 0.55 + 0.2), -(0.3 - 0.8 * v)],
           };
         },
         rotPos,
@@ -1638,27 +1797,26 @@ export function renderSculptedPortrait(ramps: RampSpec, opts: SculptedPortraitOp
       );
       const glowIdx = ramps.ramps.findIndex((r) => r.emissive);
       if (glowIdx >= 0) {
-        b.emission(EMISSION_KIND.point_glow, rotPos(-0.35, 0.22, 0.58), rotPos(-0.35, 0.22, 0.58), 1.5, 5, 0.78, glowIdx);
-        b.emission(EMISSION_KIND.point_glow, rotPos(0.35, 0.22, 0.58), rotPos(0.35, 0.22, 0.58), 1.5, 5, 0.78, glowIdx);
+        b.emission(EMISSION_KIND.point_glow, rotPos(-0.35, 0.20, 0.58), rotPos(-0.35, 0.20, 0.58), 1.5, 5, 0.78, glowIdx);
+        b.emission(EMISSION_KIND.point_glow, rotPos(0.35, 0.20, 0.58), rotPos(0.35, 0.20, 0.58), 1.5, 5, 0.78, glowIdx);
       }
     } else {
-      // Full seamless 3D cranial hair dome (covers crown, temples & nape with zero rectangular forehead notch)
+      // Full seamless 3D cranial hair dome projecting cleanly over the upper skull crown (zero bald skin strip above bangs!)
       addLatLonPatch(
         b,
-        9,
+        10,
         18,
         (u, v) => {
           const theta = (u - 0.5) * TAU;
-          const phi = (-0.28 + v * 0.78) * Math.PI;
+          const phi = (-0.18 + v * 0.70) * Math.PI;
           const cp2 = cos(phi), sp2 = sin(phi), st2 = sin(theta), ct2 = cos(theta);
-          // Arch high above forehead on +Z (`ct2 > 0`) so face stays open while crown is 100% covered!
-          const frontLift = ct2 > 0 ? 0.68 * ct2 * (1 - v) : 0;
-          const rx = (0.98 + 0.04 * sin(u * 5 * TAU)) * preset.width_scale;
-          const ry = 1.24 * preset.height_scale;
-          const rz = 0.88;
+          const frontLift = ct2 > 0 ? (0.36 + 0.08 * ct2 * ct2) * Math.pow(ct2, 0.45) * (1 - v) : 0;
+          const rx = (0.91 + 0.03 * sin(u * 5 * TAU)) * preset.width_scale;
+          const ry = 1.18 * preset.height_scale;
+          const rz = 0.92;
           return {
-            p: [rx * cp2 * st2, 0.18 + ry * sp2 + frontLift, -0.16 + rz * cp2 * ct2 * (ct2 > 0 ? 0.64 : 1.04)],
-            n: [cp2 * st2, sp2 * 0.88 + 0.15, cp2 * ct2],
+            p: [rx * cp2 * st2, 0.24 + ry * sp2 + frontLift, -0.16 + rz * cp2 * ct2 * (ct2 > 0 ? 0.76 : 1.02)],
+            n: [cp2 * st2, sp2 * 0.88 + 0.18, cp2 * ct2],
           };
         },
         rotPos,
@@ -1668,19 +1826,19 @@ export function renderSculptedPortrait(ramps: RampSpec, opts: SculptedPortraitOp
 
       // Sculpted character-specific swept front bangs, temple curtains & tapered side locks!
       if (preset.hair_kind === 'sage_long') {
-        // Regal parted silver locks sweeping past cheekbones & cascading smoothly onto the shoulders
-        addHairLock([-0.06, 1.24, 0.48], [-0.62, 0.94, 0.48], [-0.92, 0.08, 0.22], [-0.78, -1.16, 0.08], 0.32, 0.17);
-        addHairLock([0.06, 1.24, 0.48], [0.62, 0.94, 0.48], [0.92, 0.08, 0.22], [0.78, -1.16, 0.08], 0.32, 0.17);
-        addHairLock([-0.38, 1.12, 0.26], [-0.92, 0.52, 0.08], [-0.98, -0.36, -0.10], [-0.84, -1.26, -0.18], 0.30, 0.16);
-        addHairLock([0.38, 1.12, 0.26], [0.92, 0.52, 0.08], [0.98, -0.36, -0.10], [0.84, -1.26, -0.18], 0.30, 0.16);
-        addHairLock([-0.14, 1.18, 0.52], [-0.48, 0.86, 0.56], [-0.70, 0.32, 0.42], [-0.72, -0.34, 0.26], 0.18, 0.10);
-        addHairLock([0.14, 1.18, 0.52], [0.48, 0.86, 0.56], [0.70, 0.32, 0.42], [0.72, -0.34, 0.26], 0.18, 0.10);
+        // Regal parted silver locks framing upper forehead, sweeping past cheekbones & cascading smoothly onto the shoulders
+        addHairLock([-0.04, 1.04, 0.58], [-0.58, 0.86, 0.56], [-0.92, 0.08, 0.24], [-0.78, -1.14, 0.08], 0.34, 0.18);
+        addHairLock([0.04, 1.04, 0.58], [0.58, 0.86, 0.56], [0.92, 0.08, 0.24], [0.78, -1.14, 0.08], 0.34, 0.18);
+        addHairLock([-0.38, 1.06, 0.28], [-0.92, 0.50, 0.08], [-0.98, -0.36, -0.10], [-0.84, -1.24, -0.18], 0.30, 0.16);
+        addHairLock([0.38, 1.06, 0.28], [0.92, 0.50, 0.08], [0.98, -0.36, -0.10], [0.84, -1.24, -0.18], 0.30, 0.16);
+        addHairLock([-0.10, 0.98, 0.62], [-0.46, 0.76, 0.60], [-0.70, 0.28, 0.44], [-0.72, -0.34, 0.26], 0.22, 0.12);
+        addHairLock([0.10, 0.98, 0.62], [0.46, 0.76, 0.60], [0.70, 0.28, 0.44], [0.72, -0.34, 0.26], 0.22, 0.12);
       } else if (preset.hair_kind === 'smith_tied') {
-        // Soft parted waves swept neatly back behind the ears into a fuller crown/nape bun + gentle temple wisps
-        addHairLock([-0.05, 1.18, 0.48], [-0.54, 0.92, 0.48], [-0.92, 0.36, 0.16], [-0.78, -0.28, -0.32], 0.24, 0.13);
-        addHairLock([0.05, 1.18, 0.48], [0.54, 0.92, 0.48], [0.92, 0.36, 0.16], [0.78, -0.28, -0.32], 0.24, 0.13);
-        addHairLock([-0.48, 0.82, 0.38], [-0.84, 0.38, 0.28], [-0.88, -0.12, 0.18], [-0.78, -0.52, 0.12], 0.12, 0.07);
-        addHairLock([0.48, 0.82, 0.38], [0.84, 0.38, 0.28], [0.88, -0.12, 0.18], [0.78, -0.52, 0.12], 0.12, 0.07);
+        // Soft parted waves framing forehead & swept neatly back behind the ears into a fuller crown/nape bun
+        addHairLock([-0.04, 0.98, 0.58], [-0.52, 0.82, 0.54], [-0.92, 0.34, 0.18], [-0.78, -0.28, -0.32], 0.29, 0.15);
+        addHairLock([0.04, 0.98, 0.58], [0.52, 0.82, 0.54], [0.92, 0.34, 0.18], [0.78, -0.28, -0.32], 0.29, 0.15);
+        addHairLock([-0.46, 0.78, 0.40], [-0.84, 0.36, 0.28], [-0.88, -0.12, 0.18], [-0.78, -0.50, 0.12], 0.14, 0.08);
+        addHairLock([0.46, 0.78, 0.40], [0.84, 0.36, 0.28], [0.88, -0.12, 0.18], [0.78, -0.50, 0.12], 0.14, 0.08);
         // Sculpted 3D crown/nape bun visible in 3/4 turns
         addLatLonPatch(
           b,
@@ -1698,19 +1856,19 @@ export function renderSculptedPortrait(ramps: RampSpec, opts: SculptedPortraitOp
           hairAttrs,
         );
       } else if (preset.hair_kind === 'child_tousle') {
-        // Tousled youthful bangs and feathered ear tufts
-        addHairLock([-0.12, 1.18, 0.48], [-0.48, 0.96, 0.56], [-0.78, 0.54, 0.42], [-0.88, 0.06, 0.18], 0.22, 0.12);
-        addHairLock([0.04, 1.22, 0.50], [0.42, 0.98, 0.58], [0.74, 0.56, 0.44], [0.88, 0.08, 0.18], 0.24, 0.12);
-        addHairLock([-0.02, 1.18, 0.52], [0.16, 0.96, 0.62], [0.28, 0.68, 0.58], [0.34, 0.48, 0.52], 0.15, 0.08);
-        addHairLock([-0.55, 0.88, 0.20], [-0.94, 0.46, 0.08], [-0.98, -0.02, -0.04], [-0.88, -0.34, -0.10], 0.18, 0.10);
-        addHairLock([0.55, 0.88, 0.20], [0.94, 0.46, 0.08], [0.98, -0.02, -0.04], [0.88, -0.34, -0.10], 0.18, 0.10);
+        // Tousled youthful bangs across the forehead and feathered ear tufts
+        addHairLock([-0.08, 1.00, 0.58], [-0.46, 0.84, 0.60], [-0.78, 0.48, 0.44], [-0.88, 0.04, 0.18], 0.28, 0.15);
+        addHairLock([0.04, 1.02, 0.58], [0.42, 0.86, 0.60], [0.74, 0.50, 0.44], [0.88, 0.06, 0.18], 0.29, 0.15);
+        addHairLock([-0.04, 1.00, 0.60], [0.14, 0.84, 0.66], [0.24, 0.60, 0.62], [0.30, 0.42, 0.54], 0.20, 0.10);
+        addHairLock([-0.55, 0.88, 0.22], [-0.94, 0.46, 0.08], [-0.98, -0.02, -0.04], [-0.88, -0.34, -0.10], 0.19, 0.10);
+        addHairLock([0.55, 0.88, 0.22], [0.94, 0.46, 0.08], [0.98, -0.02, -0.04], [0.88, -0.34, -0.10], 0.19, 0.10);
       } else {
-        // Capsule Man Hair B: rugged off-center windswept curtains & layered temple/nape locks with tapered tips
-        addHairLock([-0.18, 1.22, 0.48], [0.28, 1.02, 0.60], [0.72, 0.52, 0.44], [0.88, -0.22, 0.18], 0.25, 0.13);
-        addHairLock([-0.22, 1.20, 0.48], [-0.58, 0.92, 0.54], [-0.86, 0.42, 0.36], [-0.90, -0.28, 0.14], 0.23, 0.12);
-        addHairLock([-0.12, 1.18, 0.52], [0.08, 0.94, 0.62], [0.32, 0.68, 0.56], [0.46, 0.44, 0.48], 0.15, 0.08);
-        addHairLock([0.48, 0.96, 0.24], [0.94, 0.48, 0.12], [1.02, -0.14, -0.04], [0.90, -0.66, -0.14], 0.21, 0.11);
-        addHairLock([-0.48, 0.96, 0.24], [-0.94, 0.48, 0.12], [-1.02, -0.14, -0.04], [-0.90, -0.66, -0.14], 0.21, 0.11);
+        // Capsule Man Hair B: rugged off-center windswept curtains & layered brow-framing locks with tapered tips
+        addHairLock([-0.12, 1.02, 0.58], [0.28, 0.88, 0.64], [0.74, 0.46, 0.46], [0.88, -0.22, 0.18], 0.30, 0.16);
+        addHairLock([-0.16, 1.00, 0.58], [-0.56, 0.80, 0.58], [-0.86, 0.38, 0.38], [-0.90, -0.28, 0.14], 0.28, 0.15);
+        addHairLock([-0.10, 1.00, 0.60], [0.08, 0.82, 0.66], [0.28, 0.58, 0.60], [0.42, 0.38, 0.52], 0.20, 0.10);
+        addHairLock([0.48, 0.94, 0.24], [0.94, 0.46, 0.12], [1.02, -0.14, -0.04], [0.90, -0.66, -0.14], 0.22, 0.11);
+        addHairLock([-0.48, 0.94, 0.24], [-0.94, 0.46, 0.12], [-1.02, -0.14, -0.04], [-0.90, -0.66, -0.14], 0.22, 0.11);
       }
     }
   }
@@ -1729,22 +1887,22 @@ export function renderSculptedPortrait(ramps: RampSpec, opts: SculptedPortraitOp
     for (let y = 0; y < H; y++) {
       // Normalized face-space height at texel row y
       const fy = cy + (H / 2 - (y + 0.5)) / scale;
-      let rowVeil = 256;
-      if (browVeil > 0 && fy > 0.04 && fy < 0.72) {
-        const band = exp(-((fy - 0.26) * (fy - 0.26)) / 0.042);
-        rowVeil = Math.max(64, Math.floor(256 * (1 - browVeil * 0.58 * band) + 0.5));
-      }
+      const rowBand = browVeil > 0 && fy > 0.18 && fy < 0.52 ? exp(-((fy - 0.34) * (fy - 0.34)) / 0.016) : 0;
       for (let x = 0; x < W; x++) {
-        let mul = rowVeil;
+        const fxRaw = cx + (x + 0.5 - W / 2) / scale;
+        const fx = Math.abs(fxRaw);
+        // Confine subtle orbital brow shadow strictly to the inner glabella/brow pocket (zero horizontal temple stripe, zero sclera darkening!)
+        const inEyeAperture = fy > 0.10 && fy < 0.33 && fx > 0.17 * preset.width_scale && fx < 0.55 * preset.width_scale;
+        const horizFalloff = exp(-(fx * fx) / (0.22 * preset.width_scale * preset.width_scale));
+        let mul = inEyeAperture || rowBand <= 0 ? 256 : Math.max(128, Math.floor(256 * (1 - browVeil * 0.38 * rowBand * horizFalloff) + 0.5));
         // Keep beard/jaw stubble strictly along the jawline, chin & outer jowl—never cluttering the lips or philtrum!
-        if (jawStubble > 0 && fy < -0.52 && fy > -1.36) {
-          const fx = Math.abs(cx + (x + 0.5 - W / 2) / scale);
-          const onLipsOrPhiltrum = fx < 0.44 && fy > -0.82;
-          if (!onLipsOrPhiltrum && fx < 0.82) {
+        if (jawStubble > 0 && fy < -0.56 && fy > -1.36) {
+          const onLipsOrPhiltrum = fx < 0.44 && fy > -0.80;
+          if (!onLipsOrPhiltrum && fx < 0.72) {
             const h32 = (((x * 73856093) ^ (y * 19349663) ^ (seed * 83492791)) >>> 0) & 255;
-            if (h32 < 96) {
-              const grain = Math.floor(jawStubble * 82 * (1 - h32 / 96));
-              mul = Math.max(54, (mul * (256 - grain)) >> 8);
+            if (h32 < 88) {
+              const grain = Math.floor(jawStubble * 70 * (1 - h32 / 88));
+              mul = Math.max(72, (mul * (256 - grain)) >> 8);
             }
           }
         }

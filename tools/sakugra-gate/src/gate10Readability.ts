@@ -25,6 +25,70 @@ export const GATE10_MAX_BACKFACE_BLEED = 0.045;
 export const GATE10_MAX_CEL_BANDING = 0.085;
 export const GATE10_MAX_LUMA_POP_RATIO = 1.45;
 
+export const GATE10_VIBE_PROFILE_IDS = [
+  'clean_technical',
+  'print_grain',
+  'analog_grit',
+  'tenebrist_noir',
+  'raw_stipple',
+] as const;
+export type Gate10VibeProfile = (typeof GATE10_VIBE_PROFILE_IDS)[number];
+
+export interface Gate10VibeProfileSpec {
+  readonly id: Gate10VibeProfile;
+  readonly label: string;
+  readonly thresholds: Gate10Thresholds;
+  readonly allowLostEdge: boolean;
+  readonly allowIntentionalCelRamp: boolean;
+}
+
+/**
+ * MIT-safe visual atmosphere budgets so hard technical checks (flicker, loop drift,
+ * zero silhouette separation) stay strict while intentional grain, burnt print bite,
+ * and tenebrist shadows are never over-sanitized.
+ */
+export const GATE10_VIBE_PROFILES: Readonly<Record<Gate10VibeProfile, Gate10VibeProfileSpec>> = {
+  clean_technical: {
+    id: 'clean_technical',
+    label: 'Clean Technical',
+    thresholds: { minNegativeSpacePct: 24, minFgBgSeparation: 0.15, maxBackfaceBleedScore: 0.035, maxCelBandingScore: 0.085 },
+    allowLostEdge: false,
+    allowIntentionalCelRamp: false,
+  },
+  print_grain: {
+    id: 'print_grain',
+    label: 'Print & Burnt Grain',
+    thresholds: { minNegativeSpacePct: 20, minFgBgSeparation: 0.13, maxBackfaceBleedScore: 0.085, maxCelBandingScore: 0.12 },
+    allowLostEdge: false,
+    allowIntentionalCelRamp: true,
+  },
+  analog_grit: {
+    id: 'analog_grit',
+    label: 'Analog Grit & Grain',
+    thresholds: { minNegativeSpacePct: 18, minFgBgSeparation: 0.11, maxBackfaceBleedScore: 0.125, maxCelBandingScore: 0.14 },
+    allowLostEdge: true,
+    allowIntentionalCelRamp: true,
+  },
+  tenebrist_noir: {
+    id: 'tenebrist_noir',
+    label: 'Tenebrist Noir',
+    thresholds: { minNegativeSpacePct: 22, minFgBgSeparation: 0.13, maxBackfaceBleedScore: 0.055, maxCelBandingScore: 0.095 },
+    allowLostEdge: true,
+    allowIntentionalCelRamp: false,
+  },
+  raw_stipple: {
+    id: 'raw_stipple',
+    label: 'Raw Stipple & Glyph',
+    thresholds: { minNegativeSpacePct: 20, minFgBgSeparation: 0.13, maxBackfaceBleedScore: 0.16, maxCelBandingScore: 0.15 },
+    allowLostEdge: false,
+    allowIntentionalCelRamp: true,
+  },
+};
+
+export function resolveGate10VibeProfile(profile?: Gate10VibeProfile): Gate10VibeProfileSpec | null {
+  return profile && profile in GATE10_VIBE_PROFILES ? GATE10_VIBE_PROFILES[profile] : null;
+}
+
 export interface Gate10Thresholds {
   readonly minNegativeSpacePct?: number;
   readonly minFgBgSeparation?: number;
@@ -93,6 +157,8 @@ export interface Gate10ReadabilityInput {
   readonly allowLostEdge?: boolean;
   /** Allow intentional flat cel shading on rigid geometric props. */
   readonly allowIntentionalCelRamp?: boolean;
+  /** Optional style-appropriate atmosphere budget (`analog_grit`, `print_grain`, `tenebrist_noir`, `raw_stipple`, `clean_technical`). */
+  readonly vibeProfile?: Gate10VibeProfile;
   readonly thresholds?: Gate10Thresholds;
 }
 
@@ -838,12 +904,15 @@ export function auditVisualReadabilityGate10(input: Gate10ReadabilityInput): Gat
     throw new Error('auditVisualReadabilityGate10 requires `rgba` or non-empty `frames`');
   }
 
-  const minNegPct = input.thresholds?.minNegativeSpacePct ?? GATE10_MIN_NEGATIVE_SPACE_PCT;
-  const minSep = input.thresholds?.minFgBgSeparation ?? GATE10_MIN_FG_BG_SEPARATION;
-  const maxBleed = input.thresholds?.maxBackfaceBleedScore ?? GATE10_MAX_BACKFACE_BLEED;
-  const maxBanding = input.thresholds?.maxCelBandingScore ?? GATE10_MAX_CEL_BANDING;
-  const maxPop = input.thresholds?.maxLumaPopRatio ?? GATE10_MAX_LUMA_POP_RATIO;
+  const vibe = resolveGate10VibeProfile(input.vibeProfile);
+  const minNegPct = input.thresholds?.minNegativeSpacePct ?? vibe?.thresholds.minNegativeSpacePct ?? GATE10_MIN_NEGATIVE_SPACE_PCT;
+  const minSep = input.thresholds?.minFgBgSeparation ?? vibe?.thresholds.minFgBgSeparation ?? GATE10_MIN_FG_BG_SEPARATION;
+  const maxBleed = input.thresholds?.maxBackfaceBleedScore ?? vibe?.thresholds.maxBackfaceBleedScore ?? GATE10_MAX_BACKFACE_BLEED;
+  const maxBanding = input.thresholds?.maxCelBandingScore ?? vibe?.thresholds.maxCelBandingScore ?? GATE10_MAX_CEL_BANDING;
+  const maxPop = input.thresholds?.maxLumaPopRatio ?? vibe?.thresholds.maxLumaPopRatio ?? GATE10_MAX_LUMA_POP_RATIO;
   const bgTol = input.thresholds?.bgToleranceRgb ?? 24;
+  const effectiveAllowLostEdge = input.allowLostEdge ?? vibe?.allowLostEdge ?? false;
+  const effectiveAllowCelRamp = input.allowIntentionalCelRamp ?? vibe?.allowIntentionalCelRamp ?? false;
 
   const { mask } = normalizeMask(primaryRgba, width, height, input.subjectMask, input.bgHex, bgTol);
 
@@ -861,7 +930,7 @@ export function auditVisualReadabilityGate10(input: Gate10ReadabilityInput): Gat
     height,
     rgba: primaryRgba,
     subjectMask: mask,
-    allowLostEdge: input.allowLostEdge,
+    allowLostEdge: effectiveAllowLostEdge,
     minSeparation: minSep,
   });
 
@@ -872,7 +941,7 @@ export function auditVisualReadabilityGate10(input: Gate10ReadabilityInput): Gat
     subjectMask: mask,
   });
 
-  const bandingScore = input.allowIntentionalCelRamp
+  const bandingScore = effectiveAllowCelRamp
     ? 0
     : measureCelPolygonBanding({
         width,

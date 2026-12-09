@@ -22,3 +22,4 @@ export * from './surfaceRelief.ts';
 export * from './surfaceAnchoredHatch.ts';
 export * from './solidCoreLidar.ts';
 export * from './gpu/pboReadback.ts';
+export * from './sketchLift.ts';

@@ -4,8 +4,8 @@
  * root index so Web Worker and browser bundles remain 100% Node-free.
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { availableParallelism, homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 
 export const IS_WINDOWS = process.platform === 'win32';
@@ -156,6 +156,134 @@ export function resolveBrowserLaunch(): BrowserLaunchChoice | null {
 
 export function hasLocalBrowser(): boolean {
   return resolveBrowserLaunch() !== null;
+}
+
+/**
+ * Chromium launch flags for invisible hardware-accelerated WebGL2 (`--headless=new`).
+ * Playwright's legacy `headless: true` forces CPU SwiftShader (`0x0000C0DE`) on Linux Wayland/DRM;
+ * `headless: false` with `--headless=new --use-gl=angle --use-angle=gl` binds the real discrete GPU
+ * (e.g. AMD Radeon RX 9070 XT `radeonsi gfx1201 ACO` / NVIDIA / D3D11) with zero visible window.
+ */
+export function hardwareWebgl2BrowserArgs(): { headless: false; args: string[] } {
+  const noThrottle = [
+    '--disable-background-timer-throttling',
+    '--disable-renderer-backgrounding',
+    '--disable-backgrounding-occluded-windows',
+  ];
+  const args = IS_WINDOWS
+    ? ['--headless=new', '--ignore-gpu-blocklist', '--disable-gpu-vsync', '--mute-audio', ...noThrottle]
+    : ['--headless=new', '--use-gl=angle', '--use-angle=gl', '--ignore-gpu-blocklist', '--disable-gpu-vsync', '--mute-audio', ...noThrottle];
+  return { headless: false, args };
+}
+
+export interface CooperativeWorkerSlotOptions {
+  /** Upper bound for a single solo render job (default `12`). */
+  maxWorkers?: number;
+  /** Logical cores reserved for desktop/Wayland/VAAPI feed (default `2`). */
+  reserveCores?: number;
+  /** Override total logical cores (for deterministic unit tests). */
+  totalCores?: number;
+  /** Directory storing live PID slot files (default `<tmpdir>/sakugra-worker-slots`). */
+  slotDir?: string;
+  /** Optional label written into the slot metadata for diagnostics. */
+  label?: string;
+  env?: NodeJS.ProcessEnv;
+}
+
+export interface CooperativeWorkerSlot {
+  /** Fair worker thread count allocated to this job (`1..maxWorkers`). */
+  readonly workers: number;
+  /** Number of concurrently active render jobs detected on this host (including this job). */
+  readonly activeJobs: number;
+  /** Total shared worker thread budget across the host (`totalCores - reserveCores`). */
+  readonly hostThreadBudget: number;
+  /** True when `SAKUGRA_WORKERS` / `CF_WORKERS` explicitly overrode the count. */
+  readonly overriddenByEnv: boolean;
+  readonly slotFile: string;
+  /** Release this job's slot immediately so subsequent jobs reclaim full core budget. */
+  release: () => void;
+}
+
+let slotNonce = 0;
+
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  if (pid === process.pid) return true;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code === 'EPERM';
+  }
+}
+
+/**
+ * Register an active batch-render job on this host and return a fair `worker_threads` count so
+ * running N videos in parallel divides `(availableParallelism() - reserveCores) / N` instead of
+ * oversubscribing `N * 12` threads across the CPU.
+ */
+export function acquireCooperativeWorkerSlot(opts: CooperativeWorkerSlotOptions = {}): CooperativeWorkerSlot {
+  const env = opts.env ?? process.env;
+  const maxWorkers = Math.max(1, Math.floor(opts.maxWorkers ?? 12));
+  const reserveCores = Math.max(0, Math.floor(opts.reserveCores ?? 2));
+  const totalCores = Math.max(1, Math.floor(opts.totalCores ?? availableParallelism()));
+  const hostThreadBudget = Math.max(1, Math.min(totalCores, totalCores - reserveCores || 1));
+  const dir = opts.slotDir ?? join(tmpdir(), 'sakugra-worker-slots');
+  mkdirSync(dir, { recursive: true });
+
+  // Prune any stale slot files from exited/killed processes before counting active jobs.
+  let liveSiblings = 0;
+  for (const entry of readdirSync(dir)) {
+    if (!entry.endsWith('.slot.json')) continue;
+    const full = join(dir, entry);
+    try {
+      const parsed = JSON.parse(readFileSync(full, 'utf8')) as { pid?: number };
+      if (typeof parsed.pid === 'number' && isPidAlive(parsed.pid)) {
+        liveSiblings++;
+      } else {
+        rmSync(full, { force: true });
+      }
+    } catch {
+      rmSync(full, { force: true });
+    }
+  }
+
+  const id = `${process.pid}-${Date.now()}-${++slotNonce}`;
+  const slotFile = join(dir, `${id}.slot.json`);
+  writeFileSync(
+    slotFile,
+    JSON.stringify({
+      pid: process.pid,
+      label: opts.label ?? 'video-render',
+      startedAt: new Date().toISOString(),
+    }),
+  );
+
+  const activeJobs = liveSiblings + 1;
+  const rawOverride = (env.SAKUGRA_WORKERS ?? env.CF_WORKERS ?? '').trim();
+  const parsedOverride = rawOverride ? Number(rawOverride) : NaN;
+  const overriddenByEnv = Number.isInteger(parsedOverride) && parsedOverride >= 1;
+  const workers = overriddenByEnv
+    ? Math.min(totalCores, parsedOverride)
+    : Math.max(1, Math.min(maxWorkers, Math.floor(hostThreadBudget / activeJobs)));
+
+  let released = false;
+  const release = (): void => {
+    if (released) return;
+    released = true;
+    process.off('exit', release);
+    rmSync(slotFile, { force: true });
+  };
+  process.once('exit', release);
+
+  return {
+    workers,
+    activeJobs,
+    hostThreadBudget,
+    overriddenByEnv,
+    slotFile,
+    release,
+  };
 }
 
 /**
