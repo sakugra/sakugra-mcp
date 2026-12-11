@@ -61,7 +61,7 @@ export function encodePng(width: number, height: number, rgba: Uint8Array): Uint
 }
 
 /** Decode a non-interlaced 8-bit PNG (grey, grey+alpha, RGB, RGBA or indexed) to RGBA8. */
-export function decodePng(data: Uint8Array): Image {
+export function decodePng(data: Uint8Array, maxPixels = Infinity): Image {
   for (let i = 0; i < 8; i++) if (data[i] !== SIG[i]) throw new Error('decodePng: bad signature');
   const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
   let pos = 8;
@@ -80,6 +80,7 @@ export function decodePng(data: Uint8Array): Image {
     if (pos + 12 + len > data.length) throw new Error('decodePng: truncated chunk');
     if (crc32(data, pos + 4, pos + 8 + len) !== dv.getUint32(pos + 8 + len)) throw new Error(`decodePng: bad CRC in ${type}`);
     if (type === 'IHDR') {
+      if (pos !== 8 || len !== 13) throw new Error('decodePng: invalid IHDR');
       width = dv.getUint32(pos + 8);
       height = dv.getUint32(pos + 12);
       depth = body[8];
@@ -92,6 +93,7 @@ export function decodePng(data: Uint8Array): Image {
     pos += 12 + len;
   }
   if (!width || !height) throw new Error('decodePng: missing IHDR');
+  if (!Number.isSafeInteger(width * height) || width * height > maxPixels) throw new Error('decodePng: pixel limit exceeded');
   if (depth !== 8) throw new Error(`decodePng: bit depth ${depth} not supported`);
   const channels = ctype === 0 ? 1 : ctype === 2 ? 3 : ctype === 3 ? 1 : ctype === 4 ? 2 : ctype === 6 ? 4 : 0;
   if (!channels) throw new Error(`decodePng: colour type ${ctype} not supported`);
@@ -103,8 +105,8 @@ export function decodePng(data: Uint8Array): Image {
     z.set(p, o);
     o += p.length;
   }
-  const raw = zlibInflate(z);
   const stride = width * channels;
+  const raw = zlibInflate(z, (stride + 1) * height);
   if (raw.length !== (stride + 1) * height) throw new Error('decodePng: wrong data size');
   const px = new Uint8Array(stride * height);
   for (let y = 0; y < height; y++) {

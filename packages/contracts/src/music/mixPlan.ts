@@ -4,7 +4,7 @@
  * Encodes foreground stem roles, plan-driven ducking envelopes, declared S2 hero impacts,
  * declared silences, section gain staging, mastering targets, and bounded self-correction logs.
  */
-import type { BusId } from './engine.ts';
+import type { BusId, MsegPoint } from './engine.ts';
 import type { CdB, Sample } from './time.ts';
 
 export const MIX_ROLES = [
@@ -22,6 +22,9 @@ export const MIX_ROLES = [
 
 export type MixRole = (typeof MIX_ROLES)[number];
 
+export const MIX_PLAN_DUCK_CURVES = ['cosine', 'exp', 'power', 'mseg'] as const;
+export type MixPlanDuckCurve = (typeof MIX_PLAN_DUCK_CURVES)[number];
+
 export interface MixPlanStem {
   readonly trackId: string;
   readonly role: MixRole;
@@ -34,13 +37,28 @@ export interface MixPlanStem {
   readonly lpfHz?: number;
 }
 
-export interface MixPlanDuck {
-  readonly target: BusId;
-  readonly onsets: readonly Sample[];
-  readonly depthCdB: CdB;
+export interface MixPlanDuckTiming {
   readonly leadSamples: number;
   readonly holdSamples: number;
   readonly releaseSamples: number;
+}
+
+export interface MixPlanDuck extends MixPlanDuckTiming {
+  readonly target: BusId;
+  readonly onsets: readonly Sample[];
+  readonly depthCdB: CdB;
+  /** Optional per-onset lengths for tempo changes and active boundaries, in onset order. */
+  readonly timings?: readonly MixPlanDuckTiming[];
+  /** Duck envelope curve shape (default `'cosine'` for v1 bit-identity; `'exp'`, `'power'`, or `'mseg'` for Wave M1 pump shaping). */
+  readonly curve?: MixPlanDuckCurve;
+  /** Optional exponent/steepness for `'power'` (default `2.0`) or `'exp'` (default `4.0`) curves. */
+  readonly curvePower?: number;
+  /** Custom breakpoint curve (`t` in `[0..1]`, `v` in `[0..1]` where `0` = full duck depth and `1` = unity gain) when `curve === 'mseg'`. */
+  readonly mseg?: readonly MsegPoint[];
+  /** Optional Linkwitz-Riley LR4 crossover frequency in Hz for multiband ducking (ducks low band at `depthCdB` and high band at `highBandDepthCdB`). */
+  readonly bandSplitHz?: number;
+  /** Optional high-band duck attenuation in centi-dB when `bandSplitHz` is set (default `0` = leave highs un-ducked). */
+  readonly highBandDepthCdB?: CdB;
 }
 
 export interface MixPlanImpact {
@@ -57,7 +75,7 @@ export interface MixPlanSectionGain {
 }
 
 export interface MixPlanMaster {
-  readonly targetLufsCenti: -1400;
+  readonly targetLufsCenti: number;
   readonly ceilingCdBtp: -100;
   readonly deliveryCeilingCdBtp: -220;
   readonly monoBelowHz: 120;

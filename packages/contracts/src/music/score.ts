@@ -4,8 +4,8 @@
  * The Score JSON is the deterministic source of truth for both music rendering and
  * picture-locked timeline compilation. All persisted quantities are integers.
  */
-import type { BusId } from './engine.ts';
-import type { MixRole } from './mixPlan.ts';
+import { BUS_IDS, type BusId, type EffectSpec, type MsegPoint, type SynthUnison } from './engine.ts';
+import { MIX_PLAN_DUCK_CURVES, type MixPlanDuckCurve, type MixRole } from './mixPlan.ts';
 import type { CdB, Frame, Permille, Sample, TempoSeg, Tick } from './time.ts';
 
 export const MODE_NAMES = [
@@ -22,7 +22,24 @@ export const MODE_NAMES = [
 
 export type ModeName = (typeof MODE_NAMES)[number];
 
-export const SCORE_AUTHORSHIPS = ['human', 'rule_engine', 'mixed', 'external_agent'] as const;
+export const SONIC_CARTRIDGE_IDS = [
+  'S-A1',
+  'S-B1',
+  'S-C1',
+  'S-D1',
+  'S-E1',
+  'S-F1',
+  'S-rave',
+] as const;
+export type SonicCartridgeId = (typeof SONIC_CARTRIDGE_IDS)[number];
+
+export const SCORE_AUTHORSHIPS = [
+  'human',
+  'rule_engine',
+  'mixed',
+  'external_agent',
+  'midi_import',
+] as const;
 export type ScoreAuthorship = (typeof SCORE_AUTHORSHIPS)[number];
 
 export const TAKE_KINDS = ['tap', 'hum', 'curve', 'midi', 'conduct'] as const;
@@ -66,7 +83,7 @@ export interface ScoreBrief {
 }
 
 export interface ScoreSonicRef {
-  readonly cartridge: string;
+  readonly cartridge: SonicCartridgeId | (string & {});
   readonly visual: readonly string[];
   readonly accents?: readonly string[];
 }
@@ -113,6 +130,10 @@ export interface NoteEvent {
   /** Velocity in `1..127`. */
   readonly v: number;
   readonly art?: NoteArticulation;
+  /** Optional per-note MPE pitch-bend curve (`t` in `[0..1]`, `v` in cents). */
+  readonly pitchBend?: readonly MsegPoint[];
+  /** Optional per-note MPE timbre / slide (CC74) curve (`t` in `[0..1]`, `v` in `[0..1]`). */
+  readonly timbre?: readonly MsegPoint[];
 }
 
 export interface Pattern {
@@ -134,6 +155,8 @@ export interface Track {
   readonly pocketUs: number;
   readonly sigmaUs: number;
   readonly ostinato?: boolean;
+  readonly unison?: SynthUnison;
+  readonly inserts?: readonly EffectSpec[];
 }
 
 export interface ChordEvent {
@@ -167,6 +190,36 @@ export type MusicCue =
       readonly communicates: string;
     };
 
+/** Tempo-synced sidechain / volume-shaper pump specification on a `Score` (Wave M1, additive). */
+export interface ScorePumpSpec {
+  /** Target bus to pump (e.g. `'music'`, `'bass'`, `'verb'`). */
+  readonly target: BusId;
+  /** Pump cycle period in integer ticks (`PPQ = 960`, e.g. `960` = 1/4 note, `480` = 1/8 note). */
+  readonly periodTicks: Tick;
+  /** Optional phase offset in integer ticks from bar 0 (default `0`). */
+  readonly phaseOffsetTicks?: Tick;
+  /** Attenuation depth in centi-dB (e.g. `-900` = -9.00 dB). */
+  readonly depthCdB: CdB;
+  /** Lead-in ramp duration in samples before each onset (default `120` = 2.5 ms @ 48 kHz). */
+  readonly leadSamples?: number;
+  /** Hold floor duration in samples at full duck depth (default `0`). */
+  readonly holdSamples?: number;
+  /** Release duration in samples (omitted = spans the remainder of `periodTicks`). */
+  readonly releaseSamples?: number;
+  /** Envelope curve shape (`'cosine' | 'exp' | 'power' | 'mseg'`, default `'exp'`). */
+  readonly curve?: MixPlanDuckCurve;
+  /** Optional exponent/steepness for `'power'` or `'exp'` curve. */
+  readonly curvePower?: number;
+  /** Custom MSEG curve points when `curve === 'mseg'`. */
+  readonly mseg?: readonly MsegPoint[];
+  /** Optional LR4 crossover frequency in Hz for multiband ducking (e.g. `220` Hz). */
+  readonly bandSplitHz?: number;
+  /** Optional high-band attenuation in centi-dB when `bandSplitHz` is set (default `0`). */
+  readonly highBandDepthCdB?: CdB;
+  /** Optional section roles where the pump is active (omitted = build and drop). */
+  readonly activeRoles?: readonly SectionRole[];
+}
+
 export interface Song {
   readonly sections: readonly Section[];
   readonly patterns: readonly Pattern[];
@@ -194,6 +247,10 @@ export interface Score {
   readonly takes: readonly ScoreTakeRef[];
   readonly locks: readonly string[];
   readonly authorship: ScoreAuthorship;
+  /** Optional human/agent provenance note describing how the score was authored. */
+  readonly authorshipNote?: string;
+  /** Optional tempo-synced bus pumping lanes compiled into `MixPlan.ducks` (e.g. `S-rave` 4-on-the-floor pump). */
+  readonly pump?: readonly ScorePumpSpec[];
 }
 
 function isInt(v: unknown): v is number {
@@ -263,8 +320,8 @@ export function validateScore(input: unknown): string[] {
   }
 
   const sonic = input.sonic;
-  if (!isRecord(sonic) || typeof sonic.cartridge !== 'string' || !Array.isArray(sonic.visual)) {
-    errors.push('sonic must have cartridge string and visual[]');
+  if (!isRecord(sonic) || typeof sonic.cartridge !== 'string' || sonic.cartridge.length === 0 || !Array.isArray(sonic.visual)) {
+    errors.push('sonic must have non-empty cartridge string and visual[]');
   }
 
   if (!Array.isArray(input.tension)) errors.push('tension must be an array');
@@ -273,7 +330,78 @@ export function validateScore(input: unknown): string[] {
   if (!Array.isArray(input.locks)) errors.push('locks must be an array');
 
   if (!(SCORE_AUTHORSHIPS as readonly string[]).includes(String(input.authorship))) {
-    errors.push('authorship must be one of human | rule_engine | mixed | external_agent');
+    errors.push(`authorship must be one of ${SCORE_AUTHORSHIPS.join(' | ')}`);
+  }
+
+  if (input.authorshipNote !== undefined && typeof input.authorshipNote !== 'string') {
+    errors.push('authorshipNote must be a string when provided');
+  }
+
+  if (input.pump !== undefined) {
+    if (!Array.isArray(input.pump)) {
+      errors.push('pump must be an array when provided');
+    } else {
+      for (let i = 0; i < input.pump.length; i++) {
+        const p = input.pump[i];
+        if (!isRecord(p)) {
+          errors.push(`pump[${i}] must be an object`);
+          continue;
+        }
+        if (!(BUS_IDS as readonly string[]).includes(String(p.target))) {
+          errors.push(`pump[${i}].target must be a valid BusId`);
+        }
+        if (!isInt(p.periodTicks) || p.periodTicks <= 0) {
+          errors.push(`pump[${i}].periodTicks must be a positive integer`);
+        }
+        if (p.phaseOffsetTicks !== undefined && !isInt(p.phaseOffsetTicks)) {
+          errors.push(`pump[${i}].phaseOffsetTicks must be an integer`);
+        }
+        if (!isInt(p.depthCdB)) {
+          errors.push(`pump[${i}].depthCdB must be an integer`);
+        }
+        if (p.leadSamples !== undefined && (!isInt(p.leadSamples) || p.leadSamples < 0)) {
+          errors.push(`pump[${i}].leadSamples must be a non-negative integer`);
+        }
+        if (p.holdSamples !== undefined && (!isInt(p.holdSamples) || p.holdSamples < 0)) {
+          errors.push(`pump[${i}].holdSamples must be a non-negative integer`);
+        }
+        if (p.releaseSamples !== undefined && (!isInt(p.releaseSamples) || p.releaseSamples < 0)) {
+          errors.push(`pump[${i}].releaseSamples must be a non-negative integer`);
+        }
+        if (p.curve !== undefined && !(MIX_PLAN_DUCK_CURVES as readonly string[]).includes(String(p.curve))) {
+          errors.push(`pump[${i}].curve must be one of ${MIX_PLAN_DUCK_CURVES.join(' | ')}`);
+        }
+        if (p.bandSplitHz !== undefined && (typeof p.bandSplitHz !== 'number' || !Number.isFinite(p.bandSplitHz) || p.bandSplitHz <= 0)) {
+          errors.push(`pump[${i}].bandSplitHz must be a positive finite number`);
+        }
+        if (p.highBandDepthCdB !== undefined && !isInt(p.highBandDepthCdB)) {
+          errors.push(`pump[${i}].highBandDepthCdB must be an integer`);
+        }
+        if (p.mseg !== undefined) {
+          if (!Array.isArray(p.mseg) || p.mseg.length === 0) {
+            errors.push(`pump[${i}].mseg must be a non-empty array of MsegPoint`);
+          } else {
+            for (let k = 0; k < p.mseg.length; k++) {
+              const pt = p.mseg[k];
+              if (!isRecord(pt) || typeof pt.t !== 'number' || !Number.isFinite(pt.t) || typeof pt.v !== 'number' || !Number.isFinite(pt.v)) {
+                errors.push(`pump[${i}].mseg[${k}] must have finite t and v`);
+              }
+            }
+          }
+        }
+        if (p.activeRoles !== undefined) {
+          if (!Array.isArray(p.activeRoles)) {
+            errors.push(`pump[${i}].activeRoles must be an array of SectionRole`);
+          } else {
+            for (let k = 0; k < p.activeRoles.length; k++) {
+              if (!(SECTION_ROLES as readonly string[]).includes(String(p.activeRoles[k]))) {
+                errors.push(`pump[${i}].activeRoles[${k}] must be a valid SectionRole`);
+              }
+            }
+          }
+        }
+      }
+    }
   }
 
   const song = input.song;

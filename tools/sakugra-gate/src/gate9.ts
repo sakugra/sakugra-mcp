@@ -22,6 +22,8 @@ export interface Gate9Result {
   failures: string[];
   /** Acoustic sight metrics of the first audio file (else the video's track), and where its plate was written (null = not written). */
   acousticSight?: AcousticSightReport & { platePath: string | null };
+  /** Resolved comfort profile the acoustic sight thresholds came from (`'sound-law-s4.2'` when none was given). */
+  sonicProfile?: string;
 }
 
 export interface SafeBox {
@@ -71,6 +73,9 @@ export interface Gate9Input {
   manifest?: { root: string; sha256: Record<string, string> };
   /** Where to write acoustic_sight_plate.png (default: beside the video, whenever there is audio); `false` skips it. */
   acousticSightPlatePath?: string | false;
+  /** Comfort profile / sonic cartridge for the acoustic sight thresholds (`resolveComfortTargets`); `'rave-hyperpop'` / `'S-rave'` opts into S-rave. */
+  profile?: string;
+  cartridgeId?: string;
 }
 
 export const GATE9_SAFE = { x0: SAFE_ZONE_9X16.x0, y0: SAFE_ZONE_9X16.y0, x1: SAFE_ZONE_9X16.x1, y1: SAFE_ZONE_9X16.y1 } as const;
@@ -159,7 +164,7 @@ export function gate9Cinema(input: Gate9Input, o: Gate9Options = {}): Gate9Resul
   let acousticSight: Gate9Result['acousticSight'];
   const finish = (): Gate9Result => {
     const failures = checks.filter((c) => !c.ok).map((c) => `${c.id}: got ${JSON.stringify(c.value)}, want ${c.want}`);
-    return { status: failures.length ? 'fail' : 'pass', checks, failures, ...(acousticSight ? { acousticSight } : {}) };
+    return { status: failures.length ? 'fail' : 'pass', checks, failures, ...(acousticSight ? { acousticSight, sonicProfile: acousticSight.sonicProfile } : {}) };
   };
 
   const probeRun = run(ffprobe, ['-v', 'error', ...(o.frames !== undefined ? ['-count_frames'] : []), '-show_streams', '-show_format', '-of', 'json', input.video]);
@@ -199,7 +204,7 @@ export function gate9Cinema(input: Gate9Input, o: Gate9Options = {}): Gate9Resul
         left[i] = inter[2 * i];
         right[i] = inter[2 * i + 1];
       }
-      const plate = renderAcousticSightPlate({ left, right, sampleRate: 48000 }, { title: basename(sightSrc) });
+      const plate = renderAcousticSightPlate({ left, right, sampleRate: 48000 }, { title: basename(sightSrc), profile: input.profile, cartridgeId: input.cartridgeId });
       const platePath = input.acousticSightPlatePath === false ? null : (input.acousticSightPlatePath ?? join(dirname(input.video), 'acoustic_sight_plate.png'));
       if (platePath) writeFileSync(platePath, plate.png);
       acousticSight = { ...plate.report, platePath };

@@ -18,3 +18,4 @@ export * from './subjectRouter.ts';
 export * from './voronoiShardBlade.ts';
 export * from './sdfForge.ts';
 export { registerRampSpec } from '@sakugra/contracts';
+export * from './subjects/briefSubjectRig.ts';

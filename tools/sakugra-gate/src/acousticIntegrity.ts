@@ -9,6 +9,7 @@ import {
   clamp,
   cos,
   log,
+  resolveComfortTargets,
   pow,
   sha256Hex,
   sin,
@@ -49,6 +50,7 @@ export interface AcousticIntegrityInput {
   readonly repeatRight?: AudioBufferLike;
   readonly stems?: readonly AcousticIntegrityStem[];
   readonly premaster?: { readonly left: AudioBufferLike; readonly right?: AudioBufferLike };
+  readonly gateVersion?: 1 | 2;
 }
 
 export interface AcousticIntegrityMetrics {
@@ -619,14 +621,27 @@ export function checkAcousticIntegrity(input: AcousticIntegrityInput): AcousticI
     t10Skipped = true;
   }
 
+  const isV2 = (input.gateVersion ?? 1) === 2;
+  const comfortProfile =
+    input.profile && input.profile !== 'social' ? input.profile : input.mixPlan?.profile;
+  const comfortTargets = isV2 ? resolveComfortTargets(comfortProfile) : null;
+  const t1Lo = comfortTargets ? comfortTargets.integratedNominalLufs - 4.0 : -14.5;
+  const t1Hi = comfortTargets ? comfortTargets.integratedNominalLufs + 0.5 : -13.5;
+  const t1Ok = isV2
+    ? Number.isFinite(integratedLufs) && integratedLufs >= t1Lo && integratedLufs <= t1Hi
+    : Number.isFinite(integratedLufs) && Math.abs(integratedLufs + 14.0) <= 0.5;
+  const t1Want = isV2
+    ? `[${detRound(t1Lo, 1)}, ${detRound(t1Hi, 1)}] LUFS (${comfortTargets!.profile})`
+    : '-14.0 +- 0.5 LUFS';
+
   const checks: MusicGateCheck[] = [
     {
       id: 'T1',
       tier: 'T',
       name: 'Integrated loudness',
-      ok: Number.isFinite(integratedLufs) && Math.abs(integratedLufs + 14.0) <= 0.5,
+      ok: t1Ok,
       value: detRound(integratedLufs, 2),
-      want: '-14.0 +- 0.5 LUFS',
+      want: t1Want,
     },
     {
       id: 'T2',

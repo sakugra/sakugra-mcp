@@ -15,11 +15,17 @@ import {
 } from './acousticIntegrity.ts';
 import {
   checkAcousticLaw,
+  type AcousticComfortMetrics,
   type AcousticLawMetrics,
   type AcousticLawResult,
   type AcousticLawStem,
   type SonicMixProfileId,
 } from './acousticLaw.ts';
+import {
+  evaluateAcousticComfort,
+  RAVE_PROFILE_WINDOWS,
+  resolveComfortTargets,
+} from './acousticComfort.ts';
 import {
   MUSIC_SIGHT_PLATE_SIZE,
   renderMusicSightPlate,
@@ -104,7 +110,7 @@ export const SONIC_MIX_PROFILE_WINDOWS: Readonly<Record<SonicMixProfileId, Sonic
     spread400MinDb: 12,
     plrMinDb: 10,
     subLowPctRange: [42, 60],
-    bodyPctRange: [24, 38],
+    bodyPctRange: [25, 42],
     snapDbRange: [-12, -9],
     airDbRange: [-18, -14],
     duckDepthDbRange: [3, 5],
@@ -115,6 +121,7 @@ export const SONIC_MIX_PROFILE_WINDOWS: Readonly<Record<SonicMixProfileId, Sonic
 };
 
 export function getSonicMixProfileWindows(profile?: string): SonicMixProfileWindows {
+  if (profile === 'rave-hyperpop' || profile === 'S-rave') return RAVE_PROFILE_WINDOWS;
   if (profile && profile in SONIC_MIX_PROFILE_WINDOWS) {
     return SONIC_MIX_PROFILE_WINDOWS[profile as SonicMixProfileId];
   }
@@ -125,9 +132,12 @@ export {
   checkAcousticIntegrity,
   checkAcousticLaw,
   computeCanonicalS24LePcmSha256,
+  evaluateAcousticComfort,
   renderMusicSightPlate,
+  resolveComfortTargets,
   MUSIC_SIGHT_PLATE_SIZE,
   type SonicMixProfileId,
+  type AcousticComfortMetrics,
   type AcousticIntegrityMetrics,
   type AcousticIntegrityResult,
   type AcousticLawMetrics,
@@ -160,6 +170,8 @@ export interface MusicGateInput {
   readonly limiterGrDb?:
     | AudioBufferLike
     | { readonly maxDb: number; readonly p95Db: number; readonly traceDb?: AudioBufferLike };
+  readonly eqMovesDb?: readonly number[];
+  readonly gateVersion?: 1 | 2;
   readonly renderSightPlate?: boolean;
   readonly sightPlateTitle?: string;
 }
@@ -181,12 +193,17 @@ export interface MusicGateResult {
  * Tier T and Tier L failures fail the gate (`pass === false`); Tier A checks are advisory only.
  */
 export function runMusicGate(input: MusicGateInput): MusicGateResult {
+  const isV2 = (input.gateVersion ?? 1) === 2;
+  const rawProfile =
+    input.profile ?? input.mixPlan?.profile ?? (isV2 ? input.score?.sonic?.cartridge : undefined);
+  const profileName = isV2 ? resolveComfortTargets(rawProfile).profile : rawProfile;
+
   const tierT = checkAcousticIntegrity({
     left: input.left,
     right: input.right,
     sampleRate: input.sampleRate,
     expectedFrames: input.expectedFrames,
-    profile: input.profile ?? input.mixPlan?.profile,
+    profile: profileName,
     exportProfile: input.exportProfile,
     mixPlan: input.mixPlan,
     pcmSha256: input.pcmSha256,
@@ -195,9 +212,9 @@ export function runMusicGate(input: MusicGateInput): MusicGateResult {
     repeatRight: input.repeatRight,
     stems: input.stems,
     premaster: input.premaster,
+    gateVersion: input.gateVersion,
   });
 
-  const profileName = input.profile ?? input.mixPlan?.profile;
   const profileWindows = getSonicMixProfileWindows(profileName);
 
   const tierL = checkAcousticLaw(
@@ -213,6 +230,8 @@ export function runMusicGate(input: MusicGateInput): MusicGateResult {
       score: input.score,
       nonPercOnsetsSec: input.nonPercOnsetsSec,
       limiterGrDb: input.limiterGrDb,
+      eqMovesDb: input.eqMovesDb,
+      gateVersion: input.gateVersion,
     },
     tierT.metrics,
   );

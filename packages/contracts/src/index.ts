@@ -28,3 +28,6 @@ export * from './styleCartridgeColor.ts';
 export * from './workflowStage.ts';
 export * from './sketchStroke.ts';
 export * from './music/index.ts';
+export * from './film.ts';
+export * from './filmAlchemy.ts';
+export * from './filmStage.ts';

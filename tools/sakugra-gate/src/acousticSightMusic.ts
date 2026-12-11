@@ -130,9 +130,9 @@ export function renderMusicSightPlate(input: MusicSightPlateInput): MusicSightPl
     text(title, x + 10, y + 8, PALETTE.ink, 9);
   };
 
-  const badge = (x: number, y: number, w: number, h: number, label: string, ok: boolean): void => {
+  const badge = (x: number, y: number, w: number, h: number, label: string, ok: boolean, cap = 9): void => {
     rect(x, y, w, h, ok ? PALETTE.cobalt : PALETTE.vermilion);
-    text(label, x + w * 0.5, y + (h - 9) * 0.5, PALETTE.white, 9, 'c');
+    text(label, x + w * 0.5, y + (h - cap) * 0.5, PALETTE.white, cap, 'c');
   };
 
   // Fill background rag paper
@@ -144,16 +144,32 @@ export function renderMusicSightPlate(input: MusicSightPlateInput): MusicSightPl
   const tierAChecks = checks.filter((c) => c.tier === 'A');
   const tierTOk = tierTChecks.every((c) => c.ok);
   const tierLOk = tierLChecks.every((c) => c.ok);
+  const hasV2Checks =
+    Boolean(law.comfort) ||
+    tierLChecks.some((c) => c.id === 'L14' || c.id === 'L15' || c.id === 'L16' || c.id === 'L17' || c.id === 'L18' || c.id === 'L19');
+
+  const stMaxLufs =
+    law.comfort?.maxShortTermLufs ??
+    (law.shortTermCurve.length > 0
+      ? law.shortTermCurve.reduce((m, p) => (p.lufs > m ? p.lufs : m), -Infinity)
+      : integrity.integratedLufs);
+  const mMaxLufs = law.comfort?.maxMomentaryLufs ?? law.momentaryMaxLufs;
+  const maxGrNum =
+    law.comfort?.limiterMaxGrDb ??
+    (input.limiterGrDb && 'maxDb' in input.limiterGrDb ? input.limiterGrDb.maxDb : null);
+  const maxGrLabel = maxGrNum !== null && Number.isFinite(maxGrNum) ? `${fmt(maxGrNum)}DB` : 'N/A';
 
   rect(0, 0, W, 56, PALETTE.ink);
   rect(0, 54, W, 2, tierTOk && tierLOk ? PALETTE.cobalt : PALETTE.vermilion);
   const headerTitle = `SAKUGRA MUSIC SIGHT PLATE  //  ${(input.title ?? law.profile).toUpperCase()}`;
   text(headerTitle, 16, 10, PALETTE.white, 13);
-  const metricsLine =
-    `LUFS-I ${fmt(integrity.integratedLufs)}   TP ${fmt(integrity.truePeakDbtp)} DBTP   ` +
-    `PLR ${fmt(law.plrDb)} DB   SPREAD400 ${fmt(law.spread400Db)} DB   ` +
-    `NEG-SPACE ${fmt(law.sonicNegativeSpacePct)}%`;
-  text(metricsLine, 16, 33, PALETTE.border, 9);
+  const metricsLine = hasV2Checks
+    ? `LUFS-I ${fmt(integrity.integratedLufs)}  ST-MAX ${fmt(stMaxLufs)}  M-MAX ${fmt(mMaxLufs)}  ` +
+      `MAX-GR ${maxGrLabel}  TP ${fmt(integrity.truePeakDbtp)}  SPREAD ${fmt(law.spread400Db)}`
+    : `LUFS-I ${fmt(integrity.integratedLufs)}   TP ${fmt(integrity.truePeakDbtp)} DBTP   ` +
+      `PLR ${fmt(law.plrDb)} DB   SPREAD400 ${fmt(law.spread400Db)} DB   ` +
+      `NEG-SPACE ${fmt(law.sonicNegativeSpacePct)}%`;
+  text(metricsLine, 16, 33, PALETTE.border, hasV2Checks ? 8 : 9);
 
   badge(W - 216, 12, 98, 28, `TIER T ${tierTOk ? 'PASS' : 'FAIL'}`, tierTOk);
   badge(W - 110, 12, 98, 28, `TIER L ${tierLOk ? 'PASS' : 'FAIL'}`, tierLOk);
@@ -244,16 +260,23 @@ export function renderMusicSightPlate(input: MusicSightPlateInput): MusicSightPl
   // ---- 3. Limiter Gain-Reduction Strip
   const p2Y = 268;
   const p2H = 86;
-  panel(14, p2Y, W - 28, p2H, 'LIMITER GAIN REDUCTION (DB) // ADVISORY MAX <= 6 DB, P95 <= 3 DB');
+  const grPanelTitle = hasV2Checks
+    ? `LIMITER GAIN REDUCTION (DB) // V2 L14 HARD CAP  MAX-GR ${maxGrLabel} (<= 4 DB, P95 <= 1.5 DB)`
+    : 'LIMITER GAIN REDUCTION (DB) // ADVISORY MAX <= 6 DB, P95 <= 3 DB';
+  panel(14, p2Y, W - 28, p2H, grPanelTitle);
   const gY0 = p2Y + 24;
   const gH = 50;
   rect(PX0, gY0, PW, gH, PALETTE.well);
   const grY = (db: number): number => gY0 + (clamp(db, 0, 12) / 12) * gH;
-  for (const d of [0, 3, 6, 12]) {
+  const grRedMax = hasV2Checks ? 4 : 6;
+  const grMarks = hasV2Checks ? [0, 1.5, 4, 12] : [0, 3, 6, 12];
+  for (const d of grMarks) {
     const yy = Math.round(grY(d));
-    if (d === 3 || d === 6) dashH(PX0, PX0 + PW, yy, PALETTE.vermilion);
+    if (d === grMarks[1] || d === grMarks[2]) dashH(PX0, PX0 + PW, yy, PALETTE.vermilion);
     else rect(PX0, yy, PW, 1, PALETTE.grid);
-    text(`${d}`, PX0 - 6, yy - 4, d === 6 ? PALETTE.vermilion : PALETTE.muted, 8, 'r');
+    if (!hasV2Checks || d !== 1.5) {
+      text(`${d}`, PX0 - 6, yy - 4, d === grRedMax ? PALETTE.vermilion : PALETTE.muted, 8, 'r');
+    }
   }
 
   let grTrace: AudioBufferLike | null = null;
@@ -278,11 +301,11 @@ export function renderMusicSightPlate(input: MusicSightPlateInput): MusicSightPl
       }
       const yy = grY(mx);
       if (yy > gY0) {
-        rect(PX0 + c, gY0, 1, yy - gY0, mx > 6 ? PALETTE.vermilion : PALETTE.cobalt);
+        rect(PX0 + c, gY0, 1, yy - gY0, mx > grRedMax ? PALETTE.vermilion : PALETTE.cobalt);
       }
     }
   } else if (grFlatVal > 0) {
-    rect(PX0, gY0, PW, grY(grFlatVal) - gY0, grFlatVal > 6 ? PALETTE.vermilion : PALETTE.cobalt, 0.55);
+    rect(PX0, gY0, PW, grY(grFlatVal) - gY0, grFlatVal > grRedMax ? PALETTE.vermilion : PALETTE.cobalt, 0.55);
   } else {
     rect(PX0, gY0, PW, 2, PALETTE.cobalt);
   }
@@ -334,7 +357,23 @@ export function renderMusicSightPlate(input: MusicSightPlateInput): MusicSightPl
   const scX = 14 + spW + 8;
   const scW = W - scX - 14;
   panel(scX, p3Y, scW, p3H, `SCORECARD  (A: ${tierAChecks.filter((c) => !c.ok).length} WARN)`);
-  {
+  if (hasV2Checks) {
+    const sx0 = scX + 10;
+    const sy0 = p3Y + 30;
+    for (let i = 0; i < tierTChecks.length; i++) {
+      const c = tierTChecks[i];
+      const col = i < 5 ? 0 : 1;
+      const row = i % 5;
+      badge(sx0 + col * 66, sy0 + row * 26, 62, 20, `${c.id} ${c.ok ? 'OK' : 'FAIL'}`, c.ok, 7);
+    }
+    const lx0 = scX + 144;
+    for (let i = 0; i < tierLChecks.length; i++) {
+      const c = tierLChecks[i];
+      const col = Math.floor(i / 7);
+      const row = i % 7;
+      badge(lx0 + col * 72, sy0 + row * 19, 68, 15, `${c.id} ${c.ok ? 'OK' : 'FAIL'}`, c.ok, 7);
+    }
+  } else {
     const colW = 86;
     const sx0 = scX + 12;
     const sy0 = p3Y + 30;

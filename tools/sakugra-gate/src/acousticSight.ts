@@ -7,24 +7,10 @@
  */
 import { clamp, drawVectorTextRgba, encodePng, measureVectorTextWidth, sha256Hex } from '@sakugra/contracts';
 import { db10, fft, hann, kWeight, loudnessRange, measurePerceptualHarshness, r1, r3 } from './acousticHarshness.ts';
+import { CANONICAL_SPECTRAL_BANDS as B, SHORT_CLIP_LRA_THRESHOLD_SEC, VACUUM_BLUR_MS, VACUUM_GAP_MS, VACUUM_MAX_CORRECTED_MS, resolveAcousticSightTargets, type AcousticSightOptions, type AcousticSightTargets } from './acousticSightTargets.ts';
 export { measurePerceptualHarshness, type PerceptualHarshness } from './acousticHarshness.ts';
+export * from './acousticSightTargets.ts';
 export * from './gate10Readability.ts';
-
-export const ACOUSTIC_SIGHT_TARGETS = {
-  sub250MaxPct: 65,
-  bodyPct: [20, 35],
-  snapPct: [8, 18],
-  snapDb: [-14, -8],
-  airPct: [4, 12],
-  airDb: [-20, -13],
-  centroidHz: [1200, 2800],
-  lraLu: 8,
-  spread400Db: 12,
-  transientCrestDb: 7.5,
-  minVacuums: 1,
-  subSideMidMaxDb: -24,
-  airSideMidMinDb: -4,
-} as const;
 
 export interface AcousticSightInput {
   left: Float32Array;
@@ -50,6 +36,8 @@ export interface AcousticVacuum {
 }
 
 export interface AcousticSightMetrics {
+  /** Resolved comfort profile the thresholds came from (`'sound-law-s4.2'` when none was given). */
+  sonicProfile: string;
   durationSec: number;
   sampleRate: number;
   channels: number;
@@ -142,6 +130,7 @@ export function decodeWav(bytes: Uint8Array): AcousticSightInput {
 
 interface Analysis {
   metrics: AcousticSightMetrics;
+  T: AcousticSightTargets;
   n: number;
   sr: number;
   mid: Float64Array;
@@ -155,7 +144,7 @@ interface Analysis {
 
 const CREST_GATE_DBFS = -45;
 
-function analyze(input: AcousticSightInput): Analysis {
+function analyze(input: AcousticSightInput, opts: AcousticSightOptions = {}): Analysis {
   const { left, sampleRate: sr } = input;
   const right = input.right ?? input.left;
   const n = left.length;
@@ -201,7 +190,7 @@ function analyze(input: AcousticSightInput): Analysis {
       maxCrest = Math.max(maxCrest, crest[i]);
     }
   }
-  const T = ACOUSTIC_SIGHT_TARGETS;
+  const T = resolveAcousticSightTargets(opts);
   const vacuums: AcousticVacuum[] = [];
   for (let i = 0; i < cells; i++) {
     if (!(crest[i] >= T.transientCrestDb)) continue;
@@ -217,10 +206,10 @@ function analyze(input: AcousticSightInput): Analysis {
     const thr = Math.min(peakDb - 24, Math.max(env5Db[end] + 10, -80));
     let start = end;
     while (start > 0 && env5Db[start - 1] <= thr && end - start < 260) start--;
-    const gapMs = end - start + 1 + 5; // + the 5 ms window that blurs both gap edges
+    const gapMs = end - start + 1 + VACUUM_BLUR_MS; // + the 5 ms window that blurs both gap edges
     let pre = 0;
     for (let j = Math.max(0, start - 100); j < start; j++) pre = Math.max(pre, Math.pow(10, env5Db[j] / 10));
-    if (env5Db[end] <= peakDb - 24 && gapMs >= 60 && gapMs <= 250 && start > 0 && db10(pre) > -60 && db10(pre) >= Math.max(...env5Db.subarray(start, end + 1)) + 12) {
+    if (env5Db[end] <= peakDb - 24 && gapMs >= VACUUM_GAP_MS[0] && gapMs <= VACUUM_MAX_CORRECTED_MS && start > 0 && db10(pre) > -60 && db10(pre) >= Math.max(...env5Db.subarray(start, end + 1)) + 12) {
       vacuums.push({ startSec: r3(start / 1000), endSec: r3((end + 1) / 1000), hitSec: r3(o / 1000), crestDb: r1(crest[p]) });
     }
     i = p + 50;
@@ -249,41 +238,45 @@ function analyze(input: AcousticSightInput): Analysis {
     return s;
   };
   const tot = (f0: number, f1: number): number => band(pm, f0, f1) + band(ps, f0, f1);
-  const all = tot(20, 20000) || 1e-30;
-  const pct = (f0: number, f1: number): number => r1((100 * tot(f0, f1)) / all);
-  const sharePct = { sub: pct(20, 90), low: pct(90, 250), body: pct(250, 2500), snap: pct(2500, 8000), air: pct(8000, 20000) };
+  const all = tot(...B.full) || 1e-30;
+  const pct = (f: readonly [number, number]): number => r1((100 * tot(...f)) / all);
+  const sharePct = { sub: pct(B.sub), low: pct(B.low), body: pct(B.body), snap: pct(B.snap), air: pct(B.air) };
   let fw = 0;
-  for (let k = Math.ceil(20 / df); k * df < 20000 && k <= N / 2; k++) fw += k * df * (pm[k] + ps[k]);
+  for (let k = Math.ceil(B.full[0] / df); k * df < B.full[1] && k <= N / 2; k++) fw += k * df * (pm[k] + ps[k]);
   const centroidHz = Math.round(fw / all);
-  const sm = (f0: number, f1: number): number => {
+  const sm = ([f0, f1]: readonly [number, number]): number => {
     const m = band(pm, f0, f1), s = band(ps, f0, f1);
     return m + s < all * 1e-7 ? -60 : r1(clamp(db10((s + 1e-30) / (m + 1e-30)), -60, 20));
   };
-  const sideMidDb = { sub: sm(20, 90), lowMid: sm(90, 350), mid: sm(350, 2500), snap: sm(2500, 8000), air: sm(8000, 20000) };
+  const sideMidDb = { sub: sm(B.sub), lowMid: sm(B.lowMidStereo), mid: sm(B.midStereo), snap: sm(B.snap), air: sm(B.air) };
 
   const sub250Pct = r1(sharePct.sub + sharePct.low);
-  const sub350Pct = pct(20, 350);
+  const sub350Pct = pct(B.sub350);
   const snapDb = r1(db10(Math.max(sharePct.snap, 1e-6) / 100)), airDb = r1(db10(Math.max(sharePct.air, 1e-6) / 100));
   const within = (x: number, [lo, hi]: readonly [number, number]): boolean => x >= lo && x <= hi;
+  const durationSec = r3(n / sr);
+  const [vLo, vHi] = VACUUM_GAP_MS;
   const checks: AcousticSightCheck[] = [
     { id: 'spectral.sub250_pct', ok: sub250Pct < T.sub250MaxPct, value: sub250Pct, want: `< ${T.sub250MaxPct}%`, hard: true },
     { id: 'spectral.body_pct', ok: within(sharePct.body, T.bodyPct), value: sharePct.body, want: `${T.bodyPct[0]}-${T.bodyPct[1]}%`, hard: true },
     { id: 'spectral.snap_pct', ok: within(sharePct.snap, T.snapPct) || within(snapDb, T.snapDb), value: sharePct.snap, want: `${T.snapPct[0]}-${T.snapPct[1]}% or ${T.snapDb[0]}..${T.snapDb[1]} dB`, hard: true },
     { id: 'spectral.air_pct', ok: within(sharePct.air, T.airPct) || within(airDb, T.airDb), value: sharePct.air, want: `${T.airPct[0]}-${T.airPct[1]}% or ${T.airDb[0]}..${T.airDb[1]} dB`, hard: true },
     { id: 'spectral.centroid_hz', ok: within(centroidHz, T.centroidHz), value: centroidHz, want: `${T.centroidHz[0]}-${T.centroidHz[1]} Hz`, hard: false },
-    { id: 'dynamics.lra_lu', ok: lraLu >= T.lraLu, value: r1(lraLu), want: `>= ${T.lraLu} LU`, hard: true },
-    { id: 'dynamics.spread400_db', ok: spread400Db >= T.spread400Db, value: r1(spread400Db), want: `>= ${T.spread400Db} dB`, hard: false },
-    { id: 'dynamics.transient_crest_db', ok: maxCrest >= T.transientCrestDb, value: r1(maxCrest), want: `>= ${T.transientCrestDb} dB`, hard: true },
-    { id: 'dynamics.vacuum_count', ok: vacuums.length >= T.minVacuums, value: vacuums.length, want: `>= ${T.minVacuums} (60-200 ms gap before a hit)`, hard: true },
+    // EBU R128 3 s LRA is statistically meaningless on short clips: advisory below 60 s (Sound Law S3 / A4)
+    { id: 'dynamics.lra_lu', ok: lraLu >= T.lraLu, value: r1(lraLu), want: `>= ${T.lraLu} LU`, hard: durationSec >= SHORT_CLIP_LRA_THRESHOLD_SEC },
+    { id: 'dynamics.spread400_db', ok: within(spread400Db, T.spread400Db), value: r1(spread400Db), want: Number.isFinite(T.spread400Db[1]) ? `${T.spread400Db[0]}-${T.spread400Db[1]} dB` : `>= ${T.spread400Db[0]} dB`, hard: false },
+    { id: 'dynamics.transient_crest_db', ok: maxCrest >= T.transientCrestDb, value: r1(maxCrest), want: `>= ${T.transientCrestDb} dB`, hard: T.crestHard },
+    { id: 'dynamics.vacuum_count', ok: vacuums.length >= T.minVacuums, value: vacuums.length, want: `>= ${T.minVacuums} (${vLo}-${vHi} ms gap before a hit)`, hard: true },
     { id: 'stereo.sub_side_mid_db', ok: sideMidDb.sub <= T.subSideMidMaxDb, value: sideMidDb.sub, want: `<= ${T.subSideMidMaxDb} dB (mono)`, hard: true },
     { id: 'stereo.air_side_mid_db', ok: sideMidDb.air >= T.airSideMidMinDb, value: sideMidDb.air, want: `>= ${T.airSideMidMinDb} dB (wide)`, hard: true },
   ];
   const failures = checks.filter((c) => c.hard && !c.ok).map((c) => `${c.id}: got ${c.value}, want ${c.want}`);
   const { perceptualHarshnessScore, amBuzzDetected, warnings } = measurePerceptualHarshness(mid, sr);
   return {
-    n, sr, mid, kPre, pPre, env5Db, crest,
+    n, sr, mid, kPre, pPre, env5Db, crest, T,
     metrics: {
-      durationSec: r3(n / sr),
+      sonicProfile: T.sonicProfile,
+      durationSec,
       sampleRate: sr,
       channels,
       integratedLufs: r1(integratedLufs),
@@ -314,8 +307,8 @@ function analyze(input: AcousticSightInput): Analysis {
 
 
 /** The forensic numbers alone (no PNG): what Gate 9 enforces and what `cf_motion_audio_plate` reports. */
-export function measureAcousticSight(audio: AcousticSightInput | Uint8Array): AcousticSightMetrics {
-  return analyze(audio instanceof Uint8Array ? decodeWav(audio) : audio).metrics;
+export function measureAcousticSight(audio: AcousticSightInput | Uint8Array, opts: AcousticSightOptions = {}): AcousticSightMetrics {
+  return analyze(audio instanceof Uint8Array ? decodeWav(audio) : audio, opts).metrics;
 }
 
 // ------------------------------------------------------------------ plate
@@ -341,9 +334,9 @@ const hz = (f: number): string => (f >= 1000 ? `${+(f / 1000).toFixed(1)}K` : `$
 export const ACOUSTIC_SIGHT_SIZE = { width: 1600, height: 1120 } as const;
 
 /** Render `acoustic_sight_plate.png` (1600x1120) for PCM or a WAV file's bytes. */
-export function renderAcousticSightPlate(audio: AcousticSightInput | Uint8Array, opts: { title?: string } = {}): AcousticSightPlate {
-  const A = analyze(audio instanceof Uint8Array ? decodeWav(audio) : audio);
-  const m = A.metrics, T = ACOUSTIC_SIGHT_TARGETS;
+export function renderAcousticSightPlate(audio: AcousticSightInput | Uint8Array, opts: { title?: string } & AcousticSightOptions = {}): AcousticSightPlate {
+  const A = analyze(audio instanceof Uint8Array ? decodeWav(audio) : audio, opts);
+  const m = A.metrics, T = A.T;
   const { width: W, height: H } = ACOUSTIC_SIGHT_SIZE;
   const rgba = new Uint8Array(W * H * 4);
 
@@ -393,7 +386,7 @@ export function renderAcousticSightPlate(audio: AcousticSightInput | Uint8Array,
   const hardChecks = m.checks.filter((c) => c.hard);
   rect(0, 0, W, 60, [15, 19, 29]);
   rect(0, 60, W, 2, m.pass ? COL.green : COL.red);
-  text(`ACOUSTIC SIGHT PLATE  //  ${(opts.title ?? 'MIX').toUpperCase()}`, 22, 13, COL.text, 20);
+  text(`ACOUSTIC SIGHT PLATE  //  ${(opts.title ?? 'MIX').toUpperCase()}  //  ${m.sonicProfile.toUpperCase()}`, 22, 13, COL.text, 20);
   text(`${fmt(m.durationSec, 2)} S   ${m.sampleRate} HZ   ${m.channels === 2 ? 'STEREO' : 'MONO'}   I ${fmt(m.integratedLufs)} LUFS   PEAK ${fmt(m.samplePeakDbfs)} DBFS   CENTROID ${m.centroidHz} HZ   SOUND LAW S4.2`, 22, 41, COL.muted, 11);
   text(`${hardChecks.filter((c) => c.ok).length}/${hardChecks.length} HARD CHECKS`, W - 110, 24, COL.muted, 11, 'r');
   rect(W - 98, 12, 78, 36, m.pass ? COL.green : COL.red);
@@ -538,7 +531,7 @@ export function renderAcousticSightPlate(audio: AcousticSightInput | Uint8Array,
   readout('LRA (3 S, P95-P10)', `${fmt(m.lraLu)} LU`, check('dynamics.lra_lu'), lY0 - 2);
   readout('400 MS SPREAD', `${fmt(m.spread400Db)} DB`, check('dynamics.spread400_db'), lY0 + 58);
   readout('TOP TRANSIENT CREST', `${fmt(m.maxTransientCrestDb)} DB`, check('dynamics.transient_crest_db'), lY0 + 118);
-  readout('PRE-HIT VACUUMS', `${m.vacuumCount}`, { ...check('dynamics.vacuum_count'), want: '>= 1, 60-200 MS' }, lY0 + 178);
+  readout('PRE-HIT VACUUMS', `${m.vacuumCount}`, { ...check('dynamics.vacuum_count'), want: `>= ${T.minVacuums}, ${VACUUM_GAP_MS[0]}-${VACUUM_GAP_MS[1]} MS` }, lY0 + 178);
 
   // ---- Panel C: band-split Side/Mid width
   const cPY = bY + bH + 8, cPH = H - cPY - 10, cW = 640;
@@ -575,7 +568,7 @@ export function renderAcousticSightPlate(audio: AcousticSightInput | Uint8Array,
       text(`${fmt(v)}`, x + slot / 2, vy(v) - 17, col, 12, 'c');
       text(name, x + slot / 2, gy0 + gh + 10, COL.text, 11, 'c');
       text(range, x + slot / 2, gy0 + gh + 26, COL.muted, 9, 'c');
-      if (rule) text(rule === 'mono' ? '<= -24 MONO' : '>= -4 WIDE', x + slot / 2, gy0 + gh + 40, COL.muted, 9, 'c');
+      if (rule) text(rule === 'mono' ? `<= ${T.subSideMidMaxDb} MONO` : `>= ${T.airSideMidMinDb} WIDE`, x + slot / 2, gy0 + gh + 40, COL.muted, 9, 'c');
     });
     if (m.invertedWidth) text('INVERTED IMAGE: SUB WIDER THAN AIR', gx0 + gw / 2, cPY + 34, COL.red, 10, 'c');
   }

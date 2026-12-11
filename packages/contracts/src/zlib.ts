@@ -162,16 +162,17 @@ function buildHuff(lengths: ArrayLike<number>, n: number): Huff {
 }
 
 /** Inflate a zlib-wrapped stream. Throws on malformed input or Adler-32 mismatch. */
-export function zlibInflate(src: Uint8Array): Uint8Array {
+export function zlibInflate(src: Uint8Array, maxOutputBytes = Infinity): Uint8Array {
   if (src.length < 6 || (src[0] & 15) !== 8 || ((src[0] << 8) | src[1]) % 31 !== 0 || (src[1] & 32) !== 0) throw new Error('zlib: bad header');
   let pos = 2;
   let acc = 0;
   let nb = 0;
-  let out = new Uint8Array(Math.max(1024, src.length * 4));
+  let out = new Uint8Array(Math.min(maxOutputBytes, Math.max(1024, src.length * 4)));
   let op = 0;
   const need = (extra: number): void => {
+    if (op + extra > maxOutputBytes) throw new Error('zlib: output exceeds size limit');
     if (op + extra > out.length) {
-      const no = new Uint8Array(Math.max(out.length * 2, op + extra));
+      const no = new Uint8Array(Math.min(maxOutputBytes, Math.max(out.length * 2, op + extra)));
       no.set(out.subarray(0, op));
       out = no;
     }
