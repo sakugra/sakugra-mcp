@@ -73,8 +73,45 @@ const GradientStops = refine(
   (stops) => stops.every((stop, i) => i === 0 || stop.pos >= stops[i - 1].pos) ? null : 'gradient stops must be sorted by pos',
 );
 
+export const KEYFRAME_INTERPS = ['linear', 'step', 'bezier', 'spring'] as const;
+
+/**
+ * One key. `interp` shapes the segment from this key to the next (default linear).
+ * Bezier tangents are CSS cubic-bezier control points in normalized segment space:
+ * this key's `outTangent` is P1, the next key's `inTangent` is P2. x must lie in [0, 1].
+ */
+export const KeyframeCurve = obj({
+  frame: filmFrame,
+  value: num(),
+  interp: opt(lit(...KEYFRAME_INTERPS)),
+  inTangent: opt(tup(num({ min: 0, max: 1 }), num())),
+  outTangent: opt(tup(num({ min: 0, max: 1 }), num())),
+  stiffness: opt(num({ gt: 0 })),
+  damping: opt(num({ min: 0 })),
+});
+export type KeyframeCurve = Infer<typeof KeyframeCurve>;
+
+const posNum = num({ gt: 0 });
+const nonNegNum = num({ min: 0 });
+
+/** Opt-in fluted-glass pane refracting the composited backdrop under a stage layer. */
+export const BackdropOpticsSpec = obj({
+  kind: lit('fluted_glass'),
+  ribCount: posNum,
+  ampPx: nonNegNum,
+  dispersionPx: opt(nonNegNum),
+  angleRad: opt(num()),
+  xCenterNorm: unit,
+  widthNorm: unit,
+  featherPx: opt(nonNegNum),
+  opacity: opt(unit),
+  xCenterTrack: opt(arr(KeyframeCurve)),
+  opacityTrack: opt(arr(KeyframeCurve)),
+});
+export type BackdropOpticsSpec = Infer<typeof BackdropOpticsSpec>;
+
 const OPERATOR_VARIANTS = {
-  GaussianBlur: obj({ op: lit('GaussianBlur'), radiusPx: num({ min: 0 }) }),
+  GaussianBlur: obj({ op: lit('GaussianBlur'), radiusPx: num({ min: 0 }), radiusTrack: opt(arr(KeyframeCurve)) }),
   Threshold: obj({
     op: lit('Threshold'), cutoff: unit, softness: opt(num({ min: 0 })), inkHex: opt(filmColor), paperHex: opt(filmColor),
   }),

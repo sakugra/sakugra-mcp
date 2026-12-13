@@ -54,6 +54,8 @@ export interface CartridgeApplyOptions {
   readonly lightDir?: readonly [number, number, number];
   /** Camera-space three-point lighting. Overrides `lightDir`. */
   readonly lightRig?: ResolvedLightRig;
+  /** Let the rig's key direction drive the chiaroscuro kernel. Default false. */
+  readonly dynamicKey?: boolean;
   /** Paint the cartridge's own ground instead of keeping the background transparent. */
   readonly ground?: boolean;
   /** Render texels per design texel (`2` = a 2x G-buffer): sets `pxScale` and scales rim/pillow/Sobel/grid radii. Default 1. */
@@ -214,6 +216,7 @@ export interface CartridgeSurfaceField {
   readonly shadow: Float64Array;
   /** Baked RGB light per texel for the cartridge's palette tint. */
   lighting?: { rig: ResolvedLightRig; rgb: Float32Array };
+  lightKeyDir?: readonly [number, number, number];
 }
 
 /** Kernel input; `pxScale` / albedo / shadow are contract fields that kernels predating them ignore. */
@@ -301,6 +304,7 @@ export function buildCartridgeSurfaceField(g: CartridgeGbuffer, opts: CartridgeA
   const f = opts.field && opts.field.w === w && opts.field.h === h ? opts.field : newField(w, h);
   f.texelScale = s;
   const rig = opts.lightRig;
+  f.lightKeyDir = rig?.key?.direction;
   if (rig) f.lighting = { rig, rgb: f.lighting?.rgb ?? new Float32Array(n * 3) };
   else if (f.lighting) delete f.lighting;
   const rgb = f.lighting?.rgb;
@@ -408,11 +412,13 @@ function fieldFor(g: CartridgeGbuffer, opts: CartridgeApplyOptions): CartridgeSu
   return opts.field;
 }
 
-function sampleAt(f: CartridgeSurfaceField, x: number, y: number): KernelSample {
+function sampleAt(f: CartridgeSurfaceField, x: number, y: number, dynamicKey?: boolean): KernelSample {
   const k = y * f.w + x;
+  const key = dynamicKey === true ? f.lightKeyDir : undefined;
   return {
     x, y, width: f.w, height: f.h,
     sdf: f.sdf[k], nx: f.nx[k], ny: f.ny[k], nz: f.nz[k], luma: f.luma[k],
+    lightX: key?.[0], lightY: key?.[1], lightZ: key?.[2],
     edgeGx: f.gx[k], edgeGy: f.gy[k], edgeMag: f.mag[k], partId: f.part[k],
     constructionMask: f.construction[k], sparkMask: f.spark[k], rimMask: f.rim[k], pxScale: f.texelScale,
     albedoR: f.albedoR[k], albedoG: f.albedoG[k], albedoB: f.albedoB[k], shadow: f.shadow[k],
@@ -431,11 +437,17 @@ class FieldSample implements CartridgeSurfaceSample {
   readonly height: number;
   readonly pxScale: number;
   readonly f: CartridgeSurfaceField;
-  constructor(f: CartridgeSurfaceField) {
+  readonly lightX?: number;
+  readonly lightY?: number;
+  readonly lightZ?: number;
+  constructor(f: CartridgeSurfaceField, key?: CartridgeSurfaceField['lightKeyDir']) {
     this.f = f;
     this.width = f.w;
     this.height = f.h;
     this.pxScale = f.texelScale;
+    this.lightX = key?.[0];
+    this.lightY = key?.[1];
+    this.lightZ = key?.[2];
   }
   get sdf(): number { return this.f.sdf[this.k]; }
   get nx(): number { return this.f.nx[this.k]; }
@@ -460,7 +472,7 @@ function tintTexel(out: Uint8Array | number[], o: number, rgb: Float32Array, k: 
   for (let c = 0; c < 3; c++) out[o + c] = Math.round(out[o + c] * (0.65 + 0.35 * rgb[k * 3 + c]));
 }
 
-export type CartridgeScanlineOptions = Pick<CartridgeApplyOptions, 'ground' | 'out' | 'region' | 'mask'>;
+export type CartridgeScanlineOptions = Pick<CartridgeApplyOptions, 'ground' | 'out' | 'region' | 'mask' | 'dynamicKey'>;
 
 /**
  * Zero-allocation scanline fast path: shade every texel of a prebuilt field through `c` with one reused
@@ -474,7 +486,7 @@ export function renderStyleCartridgeScanlines(c: StyleCartridgeSpec, f: Cartridg
   const rgba = opts.out ?? new Uint8Array(w * f.h * 4);
   if (rgba.length !== w * f.h * 4) throw new Error(`CartridgeApplyOptions.out has ${rgba.length} bytes, need ${w * f.h * 4}`);
   if (mask && mask.length !== w * f.h) throw new Error(`CartridgeApplyOptions.mask has ${mask.length} bytes, need ${w * f.h}`);
-  const s = new FieldSample(f);
+  const s = new FieldSample(f, opts.dynamicKey === true ? f.lightKeyDir : undefined);
   const sdf = f.sdf;
   const rgb = f.lighting?.rgb;
   const evalInto = evalStyleCartridgePixelInto;
@@ -602,7 +614,7 @@ export function explainCartridgeTexel(cartridgeId: string, gbuf: CartridgeGbuffe
   const c = cartridgeOrThrow(cartridgeId);
   if (!(Number.isInteger(x) && Number.isInteger(y) && x >= 0 && y >= 0 && x < gbuf.width && y < gbuf.height)) throw new Error(`explainCartridgeTexel: (${x}, ${y}) is outside ${gbuf.width}x${gbuf.height}`);
   const f = fieldFor(gbuf, opts);
-  const s = sampleAt(f, x, y);
+  const s = sampleAt(f, x, y, opts.dynamicKey);
   // A screen override owns the whole frame: report its texel (top-left of the block when it renders at 2x).
   const custom = screenOverride(c, f, gbuf, { ...opts, out: undefined });
   const sc = custom ? custom.width / gbuf.width : 1;

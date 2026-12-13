@@ -26,6 +26,12 @@ export interface StageLayerSource {
   worldHeight?: number;
   /** Texture filter; defaults to `bilinear`. */
   filter?: 'nearest' | 'bilinear';
+  /** Optional G-buffer camera-space normal map (RGBA8) projected with the quad for optical compositing. */
+  opticalNormalRgba?: Uint8Array;
+  /** Optional G-buffer linear view depth per texel projected with the quad for optical compositing. */
+  opticalDepth?: Float32Array | Float64Array;
+  /** Optional G-buffer semantic part id per texel projected with the quad for optical compositing. */
+  opticalPartIds?: ArrayLike<number>;
 }
 
 export interface StageLayerSourceContext {
@@ -70,6 +76,12 @@ export interface StageLayerBuffers {
   luma: Uint8Array;
   /** Closest view-space depth across shutter samples; `Infinity` where empty. */
   depth: Float32Array;
+  /** Projected G-buffer camera-space normal map (present only when supplied by the layer source). */
+  opticalNormalRgba?: Uint8Array;
+  /** Projected G-buffer linear depth (present only when supplied by the layer source). */
+  opticalDepth?: Float32Array;
+  /** Projected G-buffer part IDs (present only when supplied by the layer source). */
+  opticalPartIds?: Uint16Array;
 }
 
 export interface PerspectiveStageFrameResult {
@@ -253,6 +265,72 @@ function clipNear(poly: ClipVert[], near: number): ClipVert[] {
   return out;
 }
 
+interface ProjectedOpticalBuffers {
+  readonly normalRgba: Uint8Array;
+  readonly depth?: Float32Array;
+  readonly partIds?: Uint16Array;
+}
+
+/** Alpha-weighted bilinear normal + nearest covered depth/part sample for projected optical G-buffers. */
+function sampleOptical(
+  src: StageLayerSource, u: number, v: number, pix: number, dst: ProjectedOpticalBuffers,
+): void {
+  const { width: w, height: h, opticalNormalRgba: nrm, opticalDepth: dep, opticalPartIds: parts } = src;
+  if (!nrm) return;
+  const fx = (u < 0 ? 0 : u > 1 ? 1 : u) * w - 0.5;
+  const fy = (v < 0 ? 0 : v > 1 ? 1 : v) * h - 0.5;
+  const x0 = Math.floor(fx);
+  const y0 = Math.floor(fy);
+  const tx = fx - x0;
+  const ty = fy - y0;
+  let nx = 0;
+  let ny = 0;
+  let nz = 0;
+  let wSum = 0;
+  let bestW = -1;
+  let bestIdx = 0;
+  for (let j = 0; j < 2; j++) {
+    const y = Math.min(h - 1, Math.max(0, y0 + j));
+    const wy = j === 0 ? 1 - ty : ty;
+    for (let i = 0; i < 2; i++) {
+      const x = Math.min(w - 1, Math.max(0, x0 + i));
+      const wgt = wy * (i === 0 ? 1 - tx : tx);
+      const idx = y * w + x;
+      const o = idx * 4;
+      const a = nrm[o + 3];
+      if (a === 0) continue;
+      const aw = wgt * (a / 255);
+      nx += (nrm[o] / 127.5 - 1) * aw;
+      ny += (nrm[o + 1] / 127.5 - 1) * aw;
+      nz += (nrm[o + 2] / 127.5 - 1) * aw;
+      wSum += aw;
+      if (aw > bestW) { bestW = aw; bestIdx = idx; }
+    }
+  }
+  const out = pix * 4;
+  if (wSum > 0) {
+    const len = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
+    nx /= len; ny /= len; nz /= len;
+    dst.normalRgba[out] = to8(0.5 + 0.5 * nx);
+    dst.normalRgba[out + 1] = to8(0.5 + 0.5 * ny);
+    dst.normalRgba[out + 2] = to8(0.5 + 0.5 * nz);
+    dst.normalRgba[out + 3] = 255;
+    if (dst.depth && dep) dst.depth[pix] = dep[bestIdx];
+    if (dst.partIds && parts) dst.partIds[pix] = parts[bestIdx];
+  } else {
+    const rx = Math.min(w - 1, Math.max(0, Math.round(fx)));
+    const ry = Math.min(h - 1, Math.max(0, Math.round(fy)));
+    const idx = ry * w + rx;
+    const o = idx * 4;
+    dst.normalRgba[out] = nrm[o];
+    dst.normalRgba[out + 1] = nrm[o + 1];
+    dst.normalRgba[out + 2] = nrm[o + 2];
+    dst.normalRgba[out + 3] = nrm[o + 3];
+    if (dst.depth && dep) dst.depth[pix] = dep[idx];
+    if (dst.partIds && parts) dst.partIds[pix] = parts[idx];
+  }
+}
+
 /**
  * Fill one layer quad into its fragment slice (premultiplied RGBA + view depth). The quad is
  * planar, so `1/w`, `u/w` and `v/w` are affine in screen space over the whole clipped polygon.
@@ -260,6 +338,7 @@ function clipNear(poly: ClipVert[], near: number): ClipVert[] {
 function rasterizeQuad(
   plan: LayerPlan, world: number[], opacity: number, view: number[], projection: number[],
   near: number, far: number, W: number, H: number, color: Float32Array, depth: Float32Array, slot: number,
+  optical?: ProjectedOpticalBuffers,
 ): void {
   const modelView = mat4Mul(view, world);
   const hw = plan.worldW / 2;
@@ -328,7 +407,9 @@ function rasterizeQuad(
       if (inv <= 0) continue;
       const d = 1 / inv;
       if (d > far) continue;
-      sampleSource(plan.source, (gU[0] + gU[1] * ex + gU[2] * ey) / inv, (gV[0] + gV[1] * ex + gV[2] * ey) / inv, texel);
+      const u = (gU[0] + gU[1] * ex + gU[2] * ey) / inv;
+      const v = (gV[0] + gV[1] * ex + gV[2] * ey) / inv;
+      sampleSource(plan.source, u, v, texel);
       const a = texel[3] * opacity;
       if (a <= 0) continue;
       const pix = y * W + x;
@@ -338,6 +419,7 @@ function rasterizeQuad(
       color[o + 2] = texel[2] * opacity;
       color[o + 3] = a;
       depth[slot * P + pix] = d;
+      if (optical) sampleOptical(plan.source, u, v, pix, optical);
     }
   }
 }
@@ -382,6 +464,13 @@ export function renderPerspectiveStageFrame(opts: PerspectiveStageFrameOptions):
   const finalAcc = new Float64Array(P * 3);
   const depthBuffer = new Float32Array(P).fill(Infinity);
   const order = new Int32Array(N);
+  const opticalBySlot: (ProjectedOpticalBuffers | undefined)[] = plans.map((plan) => (
+    plan.source.opticalNormalRgba ? {
+      normalRgba: new Uint8Array(P * 4),
+      depth: plan.source.opticalDepth ? new Float32Array(P).fill(Infinity) : undefined,
+      partIds: plan.source.opticalPartIds ? new Uint16Array(P) : undefined,
+    } : undefined
+  ));
 
   for (let s = 0; s < samples; s++) {
     const t = samples === 1 ? frame : frame + shutter * ((s + 0.5) / samples - 0.5);
@@ -392,7 +481,10 @@ export function renderPerspectiveStageFrame(opts: PerspectiveStageFrameOptions):
     plans.forEach((plan, slot) => {
       const xf = resolveStageTransform(plan.layer.transform, t, nulls, cam);
       if (!xf.visible || xf.opacity <= 0) return;
-      rasterizeQuad(plan, xf.world, xf.opacity, cam.view, cam.projection, cam.camera.near, cam.camera.far, W, H, color, depth, slot);
+      rasterizeQuad(
+        plan, xf.world, xf.opacity, cam.view, cam.projection, cam.camera.near, cam.camera.far,
+        W, H, color, depth, slot, s === 0 ? opticalBySlot[slot] : undefined,
+      );
     });
     for (let pix = 0; pix < P; pix++) {
       let count = 0;
@@ -430,8 +522,10 @@ export function renderPerspectiveStageFrame(opts: PerspectiveStageFrameOptions):
   const layerBuffers: Record<string, StageLayerBuffers> = {};
   const meanDepth: { id: string; d: number; z: number; i: number }[] = [];
   plans.forEach((plan, slot) => {
+    const opt = opticalBySlot[slot];
     const buf: StageLayerBuffers = {
       rgba: new Uint8Array(P * 4), alpha: new Uint8Array(P), luma: new Uint8Array(P), depth: layerDepth.slice(slot * P, (slot + 1) * P),
+      ...(opt ? { opticalNormalRgba: opt.normalRgba, opticalDepth: opt.depth, opticalPartIds: opt.partIds } : {}),
     };
     let sum = 0;
     let covered = 0;

@@ -16,6 +16,7 @@ import {
   tan,
   type MixPlan,
 } from '@sakugra/contracts';
+import { GATE9_PROFILES, isGate9Profile } from './gate9Profiles.ts';
 
 export type AudioBufferLike = Float32Array | Float64Array | readonly number[];
 
@@ -622,8 +623,9 @@ export function checkAcousticIntegrity(input: AcousticIntegrityInput): AcousticI
   }
 
   const isV2 = (input.gateVersion ?? 1) === 2;
-  const comfortProfile =
+  const rawComfort =
     input.profile && input.profile !== 'social' ? input.profile : input.mixPlan?.profile;
+  const comfortProfile = isGate9Profile(rawComfort) ? GATE9_PROFILES[rawComfort].mixProfile : rawComfort;
   const comfortTargets = isV2 ? resolveComfortTargets(comfortProfile) : null;
   const t1Lo = comfortTargets ? comfortTargets.integratedNominalLufs - 4.0 : -14.5;
   const t1Hi = comfortTargets ? comfortTargets.integratedNominalLufs + 0.5 : -13.5;

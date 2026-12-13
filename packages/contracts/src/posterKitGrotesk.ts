@@ -13,6 +13,7 @@ import {
   sdFlatStroke,
   sdPolyFlat,
   sdRect,
+  sdRoundRect,
   sdRoundRectRing,
   sdfCoverage,
   type PosterOrientation,
@@ -32,6 +33,8 @@ export interface GroteskTextOptions {
   readonly trackingEm?: number;
   readonly orientation?: PosterOrientation;
   readonly variant?: GroteskVariant;
+  /** Opt-in lowercase `a-z` and extended punctuation `, ' " ! ? ( ) & % @ ;` (default `false`: uppercases `a-z`). */
+  readonly mixedCase?: boolean;
 }
 
 export interface GroteskTextMetrics {
@@ -43,6 +46,10 @@ export interface GroteskTextMetrics {
 }
 
 export const GROTESK_CHARSET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .-/:+×#_';
+export const GROTESK_MIXED_CHARSET = `${GROTESK_CHARSET}abcdefghijklmnopqrstuvwxyz,'"!?()&%@;`;
+
+const XH = 0.28;
+const DESC = 1.24;
 
 const R = sdRect;
 const RR = sdRoundRectRing;
@@ -151,6 +158,255 @@ const GLYPHS: Readonly<Record<string, GlyphDef>> = {
     d: (x, y, t) => min(R(x, y, 0.16, 0.06, 0.16 + t, 0.94), R(x, y, 0.54 - t, 0.06, 0.54, 0.94), R(x, y, 0, 0.3 - t * 0.5, 0.7, 0.3 + t * 0.5), R(x, y, 0, 0.7 - t * 0.5, 0.7, 0.7 + t * 0.5)),
   },
   _: { w: 0.7, d: (x, y, t) => R(x, y, 0, 1.06, 0.7, 1.06 + t * 0.8) },
+  // Opt-in mixed-case lowercase a-z (x-height top at XH = 0.28, descender at DESC = 1.24)
+  a: {
+    w: 0.64,
+    d: (x, y, t) => {
+      const tl = t * 0.85;
+      const ts = min(t * 0.78, 0.18);
+      return min(
+        max(RR(x, y, 0.04, XH, 0.64, 0.64, 0.24, ts), -R(x, y, -1, XH + ts, 0.34, 0.58), y - 0.52),
+        R(x, y, 0.64 - tl, 0.42, 0.64, 1),
+        RR(x, y, 0, 0.56, 0.64, 1, 0.21, ts),
+      );
+    },
+  },
+  b: { w: 0.66, d: (x, y, t) => { const tl = t * 0.85; return min(R(x, y, 0, 0, tl, 1), RR(x, y, 0, XH, 0.66, 1, 0.3, tl)); } },
+  c: { w: 0.6, d: (x, y, t) => { const tl = t * 0.85; return max(RR(x, y, 0, XH, 0.6, 1, 0.3, tl), -R(x, y, 0.34, XH + tl + 0.03, 1, 1 - tl - 0.03)); } },
+  d: { w: 0.66, d: (x, y, t) => { const tl = t * 0.85; return min(R(x, y, 0.66 - tl, 0, 0.66, 1), RR(x, y, 0, XH, 0.66, 1, 0.3, tl)); } },
+  e: {
+    w: 0.62,
+    d: (x, y, t) => {
+      const ts = min(t * 0.78, 0.18);
+      return min(
+        max(RR(x, y, 0, XH, 0.62, 1, 0.3, ts), -R(x, y, 0.34, 0.64, 1, 1 - ts - 0.03)),
+        max(R(x, y, 0, 0.64 - ts * 0.5, 0.62, 0.64 + ts * 0.5), sdRoundRect(x, y, 0, XH, 0.62, 1, 0.3)),
+      );
+    },
+  },
+  f: {
+    w: 0.44,
+    d: (x, y, t) => {
+      const tl = t * 0.85;
+      return min(
+        max(RR(x, y, 0.14, 0, 0.68, 0.55, 0.22, tl), y - 0.28, x - 0.44),
+        R(x, y, 0.14, 0.18, 0.14 + tl, 1),
+        R(x, y, 0, XH, 0.42, XH + tl),
+      );
+    },
+  },
+  g: {
+    w: 0.64,
+    d: (x, y, t) => {
+      const tl = t * 0.85;
+      return min(
+        RR(x, y, 0, XH, 0.64, 0.96, 0.28, tl),
+        R(x, y, 0.64 - tl, XH, 0.64, 1.06),
+        max(RR(x, y, 0.02, 0.72, 0.64, DESC, 0.26, tl), 0.98 - y),
+      );
+    },
+  },
+  h: {
+    w: 0.64,
+    d: (x, y, t) => {
+      const tl = t * 0.85;
+      return min(R(x, y, 0, 0, tl, 1), max(RR(x, y, 0, XH, 0.64, 1.2, 0.28, tl), y - 0.65), R(x, y, 0.64 - tl, 0.54, 0.64, 1));
+    },
+  },
+  i: { w: (t) => t, d: (x, y, t) => min(R(x, y, 0, 0.04, t, 0.04 + t), R(x, y, 0, XH, t, 1)) },
+  j: {
+    w: (t) => max(0.34, t * 1.6),
+    d: (x, y, t) => {
+      const w = max(0.34, t * 1.6);
+      return min(R(x, y, w - t, 0.04, w, 0.04 + t), R(x, y, w - t, XH, w, 1), max(RR(x, y, w - 0.56, 0.72, w, DESC, 0.22, t), 0.96 - y, -x));
+    },
+  },
+  k: {
+    w: 0.6,
+    d: (x, y, t) => {
+      const tl = t * 0.85;
+      return min(
+        R(x, y, 0, 0, tl, 1),
+        max(min(dg(x, y, tl * 0.5, 0.72, 0.58 - tl * 0.5, XH, tl, XH, 0.76), dg(x, y, 0.2, 0.58, 0.6 - tl * 0.5, 1, tl, 0.56, 1)), tl * 0.4 - x, x - 0.6),
+      );
+    },
+  },
+  l: { w: (t) => t, d: (x, y, t) => R(x, y, 0, 0, t, 1) },
+  m: {
+    w: 0.94,
+    d: (x, y, t) => {
+      const tl = t * 0.85;
+      return min(
+        R(x, y, 0, XH, tl, 1),
+        R(x, y, 0.47 - tl * 0.5, 0.48, 0.47 + tl * 0.5, 1),
+        R(x, y, 0.94 - tl, 0.48, 0.94, 1),
+        max(RR(x, y, 0, XH, 0.47 + tl * 0.5, 1.1, 0.22, tl), y - 0.6),
+        max(RR(x, y, 0.47 - tl * 0.5, XH, 0.94, 1.1, 0.22, tl), y - 0.6),
+      );
+    },
+  },
+  n: {
+    w: 0.64,
+    d: (x, y, t) => {
+      const tl = t * 0.85;
+      return min(R(x, y, 0, XH, tl, 1), max(RR(x, y, 0, XH, 0.64, 1.2, 0.28, tl), y - 0.65), R(x, y, 0.64 - tl, 0.54, 0.64, 1));
+    },
+  },
+  o: { w: 0.66, d: (x, y, t) => RR(x, y, 0, XH, 0.66, 1, 0.31, t * 0.85) },
+  p: { w: 0.66, d: (x, y, t) => { const tl = t * 0.85; return min(R(x, y, 0, XH, tl, DESC), RR(x, y, 0, XH, 0.66, 1, 0.3, tl)); } },
+  q: { w: 0.66, d: (x, y, t) => { const tl = t * 0.85; return min(R(x, y, 0.66 - tl, XH, 0.66, DESC), RR(x, y, 0, XH, 0.66, 1, 0.3, tl)); } },
+  r: {
+    w: 0.44,
+    d: (x, y, t) => {
+      const tl = t * 0.85;
+      return min(R(x, y, 0, XH, tl, 1), max(RR(x, y, 0, XH, 0.56, 0.88, 0.22, tl), y - 0.55, x - 0.44));
+    },
+  },
+  s: {
+    w: 0.58,
+    d: (x, y, t) => {
+      const ts = min(t * 0.78, 0.18);
+      const my = (XH + 1) * 0.5;
+      return min(
+        max(RR(x, y, 0, XH, 0.58, my + ts * 0.5, 0.18, ts), -R(x, y, 0.29, XH + ts, 1, my - ts * 0.5 + 0.01)),
+        max(RR(x, y, 0, my - ts * 0.5, 0.58, 1, 0.18, ts), -R(x, y, -1, my + ts * 0.5 - 0.01, 0.29, 1 - ts)),
+      );
+    },
+  },
+  t: {
+    w: 0.44,
+    d: (x, y, t) => {
+      const tl = t * 0.85;
+      return min(
+        R(x, y, 0.14, 0.08, 0.14 + tl, 0.84),
+        R(x, y, 0, XH, 0.44, XH + tl),
+        max(RR(x, y, 0.14, 0.55, 0.64, 1, 0.2, tl), 0.78 - y, x - 0.44),
+      );
+    },
+  },
+  u: {
+    w: 0.64,
+    d: (x, y, t) => {
+      const tl = t * 0.85;
+      return min(R(x, y, 0, XH, tl, 0.72), max(RR(x, y, 0, 0.1, 0.64, 1, 0.28, tl), 0.64 - y), R(x, y, 0.64 - tl, XH, 0.64, 1));
+    },
+  },
+  v: {
+    w: 0.64,
+    d: (x, y, t) => {
+      const tl = t * 0.85;
+      return clipX(min(dg(x, y, tl * 0.55, XH, 0.32, 1, tl, XH, 1), dg(x, y, 0.64 - tl * 0.55, XH, 0.32, 1, tl, XH, 1)), x, 0.64);
+    },
+  },
+  w: {
+    w: 0.92,
+    d: (x, y, t) => {
+      const tl = t * 0.85;
+      return clipX(
+        min(
+          dg(x, y, tl * 0.55, XH, 0.23, 1, tl, XH, 1),
+          dg(x, y, 0.46, XH, 0.23, 1, tl, XH, 1),
+          dg(x, y, 0.46, XH, 0.69, 1, tl, XH, 1),
+          dg(x, y, 0.92 - tl * 0.55, XH, 0.69, 1, tl, XH, 1),
+        ),
+        x,
+        0.92,
+      );
+    },
+  },
+  x: {
+    w: 0.62,
+    d: (x, y, t) => {
+      const tl = t * 0.85;
+      return clipX(min(dg(x, y, tl * 0.55, XH, 0.62 - tl * 0.55, 1, tl, XH, 1), dg(x, y, 0.62 - tl * 0.55, XH, tl * 0.55, 1, tl, XH, 1)), x, 0.62);
+    },
+  },
+  y: {
+    w: 0.64,
+    d: (x, y, t) => {
+      const tl = t * 0.85;
+      return clipX(
+        min(
+          dg(x, y, tl * 0.55, XH, 0.32, 1, tl, XH, 1),
+          dg(x, y, 0.64 - tl * 0.55, XH, 0.32, 1, tl, XH, 1),
+          dg(x, y, 0.32, 0.92, 0.12, DESC, tl, 0.92, DESC),
+        ),
+        x,
+        0.64,
+      );
+    },
+  },
+  z: {
+    w: 0.56,
+    d: (x, y, t) => {
+      const tl = t * 0.85;
+      return min(
+        R(x, y, 0, XH, 0.56, XH + tl),
+        R(x, y, 0, 1 - tl, 0.56, 1),
+        clipX(dg(x, y, 0.56 - tl * 0.55, XH + tl * 0.4, tl * 0.55, 1 - tl * 0.4, tl, XH, 1), x, 0.56),
+      );
+    },
+  },
+  // Opt-in punctuation & symbols: , ' " ! ? ( ) & % @ ;
+  ',': {
+    w: (t) => t * 1.2,
+    d: (x, y, t) => min(R(x, y, 0, 1 - t * 1.1, t * 1.1, 1), dg(x, y, t * 0.75, 0.95, 0, DESC, t * 0.72, 0.9, DESC)),
+  },
+  "'": { w: (t) => t * 1.15, d: (x, y, t) => R(x, y, 0, 0, t * 1.1, 0.34) },
+  '"': { w: (t) => t * 2.75, d: (x, y, t) => min(R(x, y, 0, 0, t * 1.05, 0.34), R(x, y, t * 1.7, 0, t * 2.75, 0.34)) },
+  '!': { w: (t) => t * 1.15, d: (x, y, t) => min(R(x, y, 0, 0, t * 1.15, 0.72), R(x, y, 0, 1 - t * 1.15, t * 1.15, 1)) },
+  '?': {
+    w: 0.62,
+    d: (x, y, t) => {
+      const tl = t * 0.85;
+      return min(
+        max(RR(x, y, 0, 0, 0.62, 0.54, 0.27, tl), -R(x, y, -1, tl + 0.05, 0.31, 0.54)),
+        R(x, y, 0.31 - tl * 0.5, 0.48, 0.31 + tl * 0.5, 0.72),
+        R(x, y, 0.31 - tl * 0.55, 1 - tl * 1.1, 0.31 + tl * 0.55, 1),
+      );
+    },
+  },
+  '(': { w: 0.38, d: (x, y, t) => max(RR(x, y, 0.04, -0.04, 0.84, 1.14, 0.4, t * 0.85), x - 0.36, -y - 0.02, y - 1.12) },
+  ')': { w: 0.38, d: (x, y, t) => max(RR(x, y, -0.46, -0.04, 0.34, 1.14, 0.4, t * 0.85), 0.02 - x, -y - 0.02, y - 1.12) },
+  '&': {
+    w: 0.78,
+    d: (x, y, t) => {
+      const ts = min(t * 0.78, 0.18);
+      return min(
+        RR(x, y, 0.08, 0, 0.56, 0.48, 0.22, ts),
+        max(RR(x, y, 0, 0.42, 0.64, 1, 0.28, ts), -R(x, y, 0.44, 0.48, 1, 0.74)),
+        clipX(dg(x, y, 0.14, 0.28, 0.74, 1, ts, 0.22, 1), x, 0.78),
+      );
+    },
+  },
+  '%': {
+    w: 0.84,
+    d: (x, y, t) => {
+      const ts = min(t * 0.78, 0.18);
+      return min(RR(x, y, 0, 0, 0.38, 0.42, 0.19, ts), RR(x, y, 0.46, 0.58, 0.84, 1, 0.19, ts), clipX(dg(x, y, 0.14, 1, 0.7, 0, ts), x, 0.84));
+    },
+  },
+  '@': {
+    w: 0.92,
+    d: (x, y, t) => {
+      const ts = min(t * 0.78, 0.18);
+      return min(
+        max(RR(x, y, 0, 0, 0.92, 1.04, 0.44, ts), -R(x, y, 0.62, 0.66, 1.1, 0.92)),
+        RR(x, y, 0.24, 0.26, 0.68, 0.74, 0.21, ts),
+        R(x, y, 0.68 - ts, 0.28, 0.68, 0.76),
+        R(x, y, 0.68 - ts, 0.66, 0.92, 0.66 + ts),
+      );
+    },
+  },
+  ';': {
+    w: (t) => t * 1.2,
+    d: (x, y, t) =>
+      min(
+        R(x, y, 0, 0.28, t * 1.15, 0.28 + t * 1.15),
+        R(x, y, 0, 1 - t * 1.1, t * 1.1, 1),
+        dg(x, y, t * 0.75, 0.95, 0, DESC, t * 0.72, 0.9, DESC),
+      ),
+  },
 };
 
 function clampWeight(w: number | undefined): number {
@@ -158,8 +414,10 @@ function clampWeight(w: number | undefined): number {
   return v < 0.12 ? 0.12 : v > 0.32 ? 0.32 : v;
 }
 
-function glyphDef(ch: string): GlyphDef {
-  return GLYPHS[ch] ?? GLYPHS[ch.toUpperCase()] ?? GLYPHS[' '];
+function glyphDef(ch: string, mixedCase = false): GlyphDef {
+  if (mixedCase) return GLYPHS[ch] ?? GLYPHS[ch.toUpperCase()] ?? GLYPHS[' '];
+  const key = GROTESK_CHARSET.includes(ch) ? ch : ch.toUpperCase();
+  return (GROTESK_CHARSET.includes(key) ? GLYPHS[key] : undefined) ?? GLYPHS[' '];
 }
 
 function glyphAdvance(def: GlyphDef, t: number): number {
@@ -169,8 +427,8 @@ function glyphAdvance(def: GlyphDef, t: number): number {
 /** Razor spike triangles (flat `[x,y]*3` lists) grown from the cap/base terminals of a glyph. */
 const SPIKE_CACHE = new Map<string, readonly (readonly number[])[]>();
 
-function glyphSpikes(ch: string, def: GlyphDef, t: number): readonly (readonly number[])[] {
-  const key = `${ch}|${t}`;
+function glyphSpikes(ch: string, def: GlyphDef, t: number, mixedCase: boolean): readonly (readonly number[])[] {
+  const key = `${ch}|${t}|${mixedCase ? 1 : 0}`;
   const hit = SPIKE_CACHE.get(key);
   if (hit) return hit;
   const w = glyphAdvance(def, t);
@@ -201,15 +459,17 @@ function glyphSpikes(ch: string, def: GlyphDef, t: number): readonly (readonly n
  * Glyph SDF in em units (cap height `1`, y down, origin at the glyph's top-left) for `weight` and
  * `variant`. Unknown characters are blank (large positive distance).
  */
-export function evalGroteskGlyphSdf(ch: string, u: number, v: number, weight = 0.2, variant: GroteskVariant = 'solid'): number {
+export function evalGroteskGlyphSdf(
+  ch: string, u: number, v: number, weight = 0.2, variant: GroteskVariant = 'solid', mixedCase = false,
+): number {
   const t = clampWeight(weight);
-  const def = glyphDef(ch);
+  const def = glyphDef(ch, mixedCase);
   const d = def.d(u, v, t);
   if (variant === 'inline') return max(d, -(Math.abs(d + t * 0.5) - t * 0.09));
   if (variant === 'cutout') return Math.abs(d + t * 0.11) - t * 0.11;
   if (variant === 'spiked' && d < 1e2) {
     let s = d;
-    for (const tri of glyphSpikes(ch, def, t)) s = min(s, sdPolyFlat(u, v, tri));
+    for (const tri of glyphSpikes(ch, def, t, mixedCase)) s = min(s, sdPolyFlat(u, v, tri));
     return s;
   }
   return d;
@@ -226,12 +486,13 @@ interface GroteskLayout {
 function layoutGrotesk(text: string, opts: GroteskTextOptions): GroteskLayout {
   const t = clampWeight(opts.weight);
   const tr = opts.trackingFrac ?? 0.07;
+  const mixedCase = Boolean(opts.mixedCase);
   const chars = [...text];
   const offs: number[] = [];
   const ws: number[] = [];
   let pen = 0;
   for (let i = 0; i < chars.length; i++) {
-    const w = glyphAdvance(glyphDef(chars[i]), t);
+    const w = glyphAdvance(glyphDef(chars[i], mixedCase), t);
     offs.push(pen);
     ws.push(w);
     pen += w + (i + 1 < chars.length ? tr : 0);
@@ -254,11 +515,12 @@ function evalLayoutSdf(px: number, py: number, x0: number, y0: number, lay: Grot
   const out = max(-v - reach, v - 1 - reach, -u - reach, u - lay.runEm - reach);
   if (out > 0) return out * cap;
   const variant = opts.variant ?? 'solid';
+  const mixedCase = Boolean(opts.mixedCase);
   let best = 1e3;
   for (let i = 0; i < lay.chars.length; i++) {
     const o = lay.offs[i];
     if (u < o - reach || u > o + lay.ws[i] + reach) continue;
-    const d = evalGroteskGlyphSdf(lay.chars[i], u - o, v, lay.t, variant);
+    const d = evalGroteskGlyphSdf(lay.chars[i], u - o, v, lay.t, variant, mixedCase);
     if (d < best) best = d;
   }
   return best * cap;

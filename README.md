@@ -19,7 +19,7 @@ The **Sakugra™ Atelier Desktop App** ($25 one-time Founder Lifetime for turnke
 source-available to inspect and build for personal study) carries the full suite: unified `FilmDoc`
 cinema & multi-layer alchemy workbench, Verlet cloth, MediaPipe mocap, S0–S5 foley & 7 Sonic Cartridges
 (including the `S-rave` flagship deterministic synth), 3D `.obj` / `.glb` mesh & rig import, all 33
-Style Cartridges, the Studio UI, the Brand Kit and the 51-asset Zero-AI Vault. Ongoing monthly reel
+Style Cartridges, the Studio UI, the Brand Kit and the 63-asset Zero-AI Vault. Ongoing monthly reel
 source packs, synth patches and breakdowns ship via the optional $4/mo Atelier Club on Patreon.
 
 ```bash

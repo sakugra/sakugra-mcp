@@ -6,7 +6,7 @@
  * same samples always encode to the same PNG bytes.
  */
 import { clamp, drawVectorTextRgba, encodePng, measureVectorTextWidth, sha256Hex } from '@sakugra/contracts';
-import { db10, fft, hann, kWeight, loudnessRange, measurePerceptualHarshness, r1, r3 } from './acousticHarshness.ts';
+import { db10, fft, hann, kWeight, loudnessRange, measurePerceptualHarshness, measureSpectralArtifacts, r1, r3 } from './acousticHarshness.ts';
 import { CANONICAL_SPECTRAL_BANDS as B, SHORT_CLIP_LRA_THRESHOLD_SEC, VACUUM_BLUR_MS, VACUUM_GAP_MS, VACUUM_MAX_CORRECTED_MS, resolveAcousticSightTargets, type AcousticSightOptions, type AcousticSightTargets } from './acousticSightTargets.ts';
 export { measurePerceptualHarshness, type PerceptualHarshness } from './acousticHarshness.ts';
 export * from './acousticSightTargets.ts';
@@ -256,6 +256,7 @@ function analyze(input: AcousticSightInput, opts: AcousticSightOptions = {}): An
   const within = (x: number, [lo, hi]: readonly [number, number]): boolean => x >= lo && x <= hi;
   const durationSec = r3(n / sr);
   const [vLo, vHi] = VACUUM_GAP_MS;
+  const art = measureSpectralArtifacts(mid, sr, vacuums, T.artifactsHard); // whistle + hiss: hard checks on Gate 9 profiles, else warnings
   const checks: AcousticSightCheck[] = [
     { id: 'spectral.sub250_pct', ok: sub250Pct < T.sub250MaxPct, value: sub250Pct, want: `< ${T.sub250MaxPct}%`, hard: true },
     { id: 'spectral.body_pct', ok: within(sharePct.body, T.bodyPct), value: sharePct.body, want: `${T.bodyPct[0]}-${T.bodyPct[1]}%`, hard: true },
@@ -269,6 +270,7 @@ function analyze(input: AcousticSightInput, opts: AcousticSightOptions = {}): An
     { id: 'dynamics.vacuum_count', ok: vacuums.length >= T.minVacuums, value: vacuums.length, want: `>= ${T.minVacuums} (${vLo}-${vHi} ms gap before a hit)`, hard: true },
     { id: 'stereo.sub_side_mid_db', ok: sideMidDb.sub <= T.subSideMidMaxDb, value: sideMidDb.sub, want: `<= ${T.subSideMidMaxDb} dB (mono)`, hard: true },
     { id: 'stereo.air_side_mid_db', ok: sideMidDb.air >= T.airSideMidMinDb, value: sideMidDb.air, want: `>= ${T.airSideMidMinDb} dB (wide)`, hard: true },
+    ...art.checks,
   ];
   const failures = checks.filter((c) => c.hard && !c.ok).map((c) => `${c.id}: got ${c.value}, want ${c.want}`);
   const { perceptualHarshnessScore, amBuzzDetected, warnings } = measurePerceptualHarshness(mid, sr);
@@ -300,7 +302,7 @@ function analyze(input: AcousticSightInput, opts: AcousticSightOptions = {}): An
       failures,
       perceptualHarshnessScore,
       amBuzzDetected,
-      warnings,
+      warnings: [...warnings, ...art.warnings],
     },
   };
 }
@@ -607,10 +609,11 @@ export function renderAcousticSightPlate(audio: AcousticSightInput | Uint8Array,
       'spectral.sub250_pct': '<250 HZ SHARE', 'spectral.body_pct': 'BODY 250-2.5K', 'spectral.snap_pct': 'SNAP 2.5-8K', 'spectral.air_pct': 'AIR 8-20K',
       'spectral.centroid_hz': 'CENTROID', 'dynamics.lra_lu': 'LRA', 'dynamics.spread400_db': '400MS SPREAD', 'dynamics.transient_crest_db': 'CREST 5/50MS',
       'dynamics.vacuum_count': 'VACUUMS', 'stereo.sub_side_mid_db': 'SUB S/M', 'stereo.air_side_mid_db': 'AIR S/M',
+      'spectral.narrowband_whistle': 'WHISTLE', 'spectral.vacuum_hiss': 'VACUUM HISS',
     };
-    const units: Record<string, string> = { spectral: '%', 'spectral.centroid_hz': ' HZ', 'dynamics.lra_lu': ' LU', 'dynamics.vacuum_count': '', dynamics: ' DB', stereo: ' DB' };
+    const units: Record<string, string> = { 'spectral.narrowband_whistle': ' WIN', 'spectral.vacuum_hiss': ' DB', spectral: '%', 'spectral.centroid_hz': ' HZ', 'dynamics.lra_lu': ' LU', 'dynamics.vacuum_count': '', dynamics: ' DB', stereo: ' DB' };
     m.checks.forEach((c, i) => {
-      const y = sy + 14 + i * 19;
+      const y = sy + 14 + i * Math.min(19, 228 / m.checks.length);
       badge(sx, y, c.ok, c.hard);
       text(labels[c.id] ?? c.id, sx + 56, y + 3.5, COL.text, 10);
       const unit = units[c.id] ?? units[c.id.split('.')[0]];

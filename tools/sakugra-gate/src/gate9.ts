@@ -7,6 +7,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { SAFE_ZONE_9X16, sha256Hex, verifyProvenanceReceipt, type SakugraProvenanceReceipt } from '@sakugra/contracts';
 import { renderAcousticSightPlate, type AcousticSightReport } from './acousticSight.ts';
+import type { Gate9Profile } from './gate9Profiles.ts';
 
 export interface Gate9Check {
   id: string;
@@ -73,9 +74,14 @@ export interface Gate9Input {
   manifest?: { root: string; sha256: Record<string, string> };
   /** Where to write acoustic_sight_plate.png (default: beside the video, whenever there is audio); `false` skips it. */
   acousticSightPlatePath?: string | false;
-  /** Comfort profile / sonic cartridge for the acoustic sight thresholds (`resolveComfortTargets`); `'rave-hyperpop'` / `'S-rave'` opts into S-rave. */
-  profile?: string;
+  /**
+   * Comfort profile / sonic cartridge for the acoustic sight thresholds (`resolveComfortTargets`); `'rave-hyperpop'` / `'S-rave'` opts into S-rave.
+   * A `Gate9Profile` (`'cinematic_impact' | 'ambient_chamber' | 'electronic_rave'`) selects the calibrated genre targets and enforces the whistle / hiss detectors.
+   */
+  profile?: Gate9Profile | (string & {});
   cartridgeId?: string;
+  /** Force the narrowband-whistle / hiss detectors to hard checks without a `Gate9Profile`. */
+  enforceArtifacts?: boolean;
 }
 
 export const GATE9_SAFE = { x0: SAFE_ZONE_9X16.x0, y0: SAFE_ZONE_9X16.y0, x1: SAFE_ZONE_9X16.x1, y1: SAFE_ZONE_9X16.y1 } as const;
@@ -204,7 +210,7 @@ export function gate9Cinema(input: Gate9Input, o: Gate9Options = {}): Gate9Resul
         left[i] = inter[2 * i];
         right[i] = inter[2 * i + 1];
       }
-      const plate = renderAcousticSightPlate({ left, right, sampleRate: 48000 }, { title: basename(sightSrc), profile: input.profile, cartridgeId: input.cartridgeId });
+      const plate = renderAcousticSightPlate({ left, right, sampleRate: 48000 }, { title: basename(sightSrc), profile: input.profile, cartridgeId: input.cartridgeId, enforceArtifacts: input.enforceArtifacts });
       const platePath = input.acousticSightPlatePath === false ? null : (input.acousticSightPlatePath ?? join(dirname(input.video), 'acoustic_sight_plate.png'));
       if (platePath) writeFileSync(platePath, plate.png);
       acousticSight = { ...plate.report, platePath };

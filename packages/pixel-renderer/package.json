@@ -4,7 +4,9 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./optics": "./src/optics/index.ts",
+    "./sdf": "./src/sdf/index.ts"
   },
   "dependencies": {
     "@sakugra/contracts": "workspace:*"

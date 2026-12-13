@@ -29,4 +29,5 @@ export * from './plates/realWorldPlates.ts';
 export * from './lightRig.ts';
 export * from './compositor/layerCompositor.ts';
 export * from './type/index.ts';
+export { fillRect, strokeLine, strokeRing, blendPixel, type RgbaSurface } from './type/raster.ts';
 export * from './surfaceOverrides.ts';

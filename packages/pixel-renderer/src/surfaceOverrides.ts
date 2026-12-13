@@ -31,6 +31,117 @@ export const SURFACE_MATERIAL_PRESETS = {
   emissive_vermilion:  { toneOffset: 0.16, contrast: 0.80, shadowResponse: 0.24, specular: 0.04, rim: 0.10, relief: [0.014, 0.014], emission: 0.82 },
 } as const satisfies Record<string, SurfaceMaterialPreset>;
 
+export type OpticalSurfaceKind = 'glass' | 'obsidian_stone';
+
+export interface OpticalGlassPreset {
+  readonly kind: 'glass';
+  /** Index of refraction (optical glass ~ 1.50). */
+  readonly ior: number;
+  /** RGB chromatic dispersion spread at grazing angles (fraction of refraction offset). */
+  readonly dispersion: number;
+  /** Base screen-space refraction offset in pixels at 1080px reference width. */
+  readonly refractionPx: number;
+  /** Center optical transmission at normal incidence (0..1). */
+  readonly transmission: number;
+  /** Base translucent center absorption tint RGB in [0, 1]. */
+  readonly absorptionRgb: readonly [number, number, number];
+  /** Absorption density (0..1). */
+  readonly absorptionStrength: number;
+  /** Schlick-Fresnel rim multiplier for crisp specular silhouettes and facet edges. */
+  readonly fresnelBoost: number;
+  /** Weight of the styled cartridge foil highlights preserved on specular peaks / grazing facets. */
+  readonly surfaceReflectance: number;
+  /** Internal crystal second-bounce reflection strength (0..1). */
+  readonly internalReflection: number;
+  /** Internal caustic intensity driven by scene lighting and normal curvature (0..1). */
+  readonly causticStrength: number;
+  /** Normal-curvature facet ridge glint intensity (0..1). */
+  readonly ridgeStrength: number;
+}
+
+export interface CarvedObsidianStonePreset {
+  readonly kind: 'obsidian_stone';
+  /** Base dark obsidian albedo RGB in [0, 1]. */
+  readonly baseRgb: readonly [number, number, number];
+  /** Fraction of cartridge-styled shading detail folded into carved stone relief (0..1). */
+  readonly detailWeight: number;
+  /** Subtle chiselled ridge highlight strength on sharp normal edges (0..1). */
+  readonly chiselRim: number;
+  /** Diffuse light response (low for heavy matte carved stone). */
+  readonly lightResponse: number;
+}
+
+export type OpticalSurfacePreset = OpticalGlassPreset | CarvedObsidianStonePreset;
+
+/**
+ * Deterministic compositor-stage optical surface presets (separate from `SURFACE_MATERIAL_PRESETS`
+ * so existing 8 G-buffer presets remain 100% backwards-compatible).
+ */
+export const OPTICAL_SURFACE_PRESETS = {
+  optical_crystal_glass: {
+    kind: 'glass',
+    ior: 1.50,
+    dispersion: 0.28,
+    refractionPx: 46,
+    transmission: 0.86,
+    absorptionRgb: [0.56, 0.80, 1.0],
+    absorptionStrength: 0.58,
+    fresnelBoost: 1.62,
+    surfaceReflectance: 0.42,
+    internalReflection: 0.48,
+    causticStrength: 0.82,
+    ridgeStrength: 0.72,
+  },
+  optical_crystal_shard: {
+    kind: 'glass',
+    ior: 1.52,
+    dispersion: 0.34,
+    refractionPx: 54,
+    transmission: 0.88,
+    absorptionRgb: [0.64, 0.86, 1.0],
+    absorptionStrength: 0.50,
+    fresnelBoost: 1.72,
+    surfaceReflectance: 0.38,
+    internalReflection: 0.56,
+    causticStrength: 0.88,
+    ridgeStrength: 0.84,
+  },
+  carved_obsidian_stone: {
+    kind: 'obsidian_stone',
+    baseRgb: [0.10, 0.12, 0.16],
+    detailWeight: 0.20,
+    chiselRim: 0.24,
+    lightResponse: 0.26,
+  },
+} as const satisfies Record<string, OpticalSurfacePreset>;
+
+export type OpticalSurfaceRef = keyof typeof OPTICAL_SURFACE_PRESETS;
+
+export interface ResolvedOpticalMaterial {
+  readonly preset: OpticalSurfacePreset;
+  /** Optional normalized RGB tint in [0, 1] from `tintHex`. */
+  readonly tintRgb?: readonly [number, number, number];
+}
+
+/** Resolve any compositor-stage optical glass or carved obsidian stone overrides keyed by part ID. */
+export function resolveOpticalSurfaceOverrides(overrides: SurfaceOverrides | undefined): Map<number, ResolvedOpticalMaterial> | undefined {
+  if (!overrides) return undefined;
+  let resolved: Map<number, ResolvedOpticalMaterial> | undefined;
+  for (const [id, { materialRef, tintHex }] of Object.entries(overrides)) {
+    const partId = Number(id);
+    if (!Number.isInteger(partId) || partId < 0 || String(partId) !== id) continue;
+    if (!materialRef || !Object.hasOwn(OPTICAL_SURFACE_PRESETS, materialRef)) continue;
+    const preset = OPTICAL_SURFACE_PRESETS[materialRef as OpticalSurfaceRef];
+    const tint = tintHex && /^#?[\da-f]{6}$/i.test(tintHex) ? hexToRgbTuple(tintHex) : undefined;
+    resolved ??= new Map<number, ResolvedOpticalMaterial>();
+    resolved.set(partId, {
+      preset,
+      tintRgb: tint ? [tint[0] / 255, tint[1] / 255, tint[2] / 255] : undefined,
+    });
+  }
+  return resolved;
+}
+
 type MaterialRef = keyof typeof SURFACE_MATERIAL_PRESETS;
 type ResolvedOverride = { material?: SurfaceMaterialPreset; tint?: Vec3 };
 

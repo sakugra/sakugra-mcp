@@ -191,6 +191,10 @@ export interface CartridgeSurfaceSample {
   readonly nx: number;
   readonly ny: number;
   readonly nz: number;
+  /** Optional camera-space key direction for dynamic chiaroscuro. */
+  readonly lightX?: number;
+  readonly lightY?: number;
+  readonly lightZ?: number;
   /** Base lit tone in `[0..1]`. */
   readonly luma: number;
   /** Edge gradient `(gx, gy)` and magnitude in `[0..1]`. */
@@ -365,6 +369,7 @@ type MutableSample ={ -readonly [K in keyof CartridgeSurfaceSample]: CartridgeSu
 // Scratch sample for the `pxScale` design-px lattice (one per call, never nested).
 const SCALED: MutableSample = {
   x: 0, y: 0, width: 0, height: 0, sdf: 0, nx: 0, ny: 0, nz: 1, luma: 0, edgeGx: 0, edgeGy: 0, edgeMag: 0, partId: 0,
+  lightX: undefined, lightY: undefined, lightZ: undefined,
   constructionMask: 0, sparkMask: 0, rimMask: 0, pxScale: 1, albedoR: undefined, albedoG: undefined, albedoB: undefined, shadow: undefined,
 };
 
@@ -383,6 +388,9 @@ function evalCartridgeCore(cartridge: StyleCartridgeSpec, s: CartridgeSurfaceSam
     t.nx = s.nx;
     t.ny = s.ny;
     t.nz = s.nz;
+    t.lightX = s.lightX;
+    t.lightY = s.lightY;
+    t.lightZ = s.lightZ;
     t.luma = s.luma;
     t.edgeGx = s.edgeGx;
     t.edgeGy = s.edgeGy;

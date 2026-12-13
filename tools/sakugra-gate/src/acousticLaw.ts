@@ -45,7 +45,7 @@ import {
   type DetectedMusicVacuum,
   type LimiterGrInput,
 } from './acousticComfort.ts';
-import { resolveGate9SonicTargets } from './acousticSightTargets.ts';
+import { isGate9Profile, resolveGate9SonicTargets } from './acousticSightTargets.ts';
 
 export type { AcousticComfortMetrics, DetectedMusicVacuum };
 
@@ -158,10 +158,11 @@ export function checkAcousticLaw(
   const n = Math.min(left.length, right.length);
   const durationSec = n / sr;
   const rawProfile = input.profile ?? input.mixPlan?.profile;
+  const hasGate9 = isGate9Profile(rawProfile) && rawProfile !== 'cinematic_impact';
   const comfortTargets = resolveGate9SonicTargets(rawProfile, input.score?.sonic?.cartridge);
-  const isRave = isV2 && comfortTargets.profile === 'rave-hyperpop';
+  const isRave = (isV2 || hasGate9) && comfortTargets.profile === 'rave-hyperpop';
   const profile = isV2 ? comfortTargets.profile : (rawProfile ?? 'engraved-chamber');
-  const winSpec = input.profileWindows ?? (isRave ? RAVE_PROFILE_WINDOWS : { ...DEFAULT_PROFILE_WINDOWS, profile });
+  const winSpec = input.profileWindows ?? (isRave ? RAVE_PROFILE_WINDOWS : { ...DEFAULT_PROFILE_WINDOWS, ...(hasGate9 && comfortTargets.bodyPctRange ? { bodyPctRange: comfortTargets.bodyPctRange } : {}), profile });
 
   const mid = new Float64Array(n);
   const side = new Float64Array(n);
@@ -284,11 +285,11 @@ export function checkAcousticLaw(
   const detectedVacuums = vacResult.detected;
   const matchedImpactsCount = vacResult.matchedCount;
   const minHitCrestDb = vacResult.minHitCrestDb;
-  const l4MinVacuums = isV2 ? comfortTargets.minVacuums : 1;
+  const l4MinVacuums = isV2 || hasGate9 ? comfortTargets.minVacuums : 1;
   const l4Ok = impacts.length > 0 ? matchedImpactsCount === impacts.length : detectedVacuums.length >= l4MinVacuums;
   const l5Thresh = isV2 ? 6.0 : 7.5;
   const l5Ok = minHitCrestDb >= l5Thresh;
-  const l5Tier: 'L' | 'A' = isV2 && comfortTargets.l5Advisory ? 'A' : 'L';
+  const l5Tier: 'L' | 'A' = (isV2 || hasGate9) && comfortTargets.l5Advisory ? 'A' : 'L';
 
   // Global Welch spectrum (8192-pt Hann) for L6, L10, L11, Tier A centroid
   const { pm, ps, df, nFft, totalWinPow } = welchMidSide(mid, side, sr, 0, n);
@@ -506,7 +507,7 @@ export function checkAcousticLaw(
   } else {
     maxNonPercOnsetsPerSec = maxEventsIn1SecWindow(detectAudioOnsetsSec(bandpassMidForOnsets(mid, sr), sr));
   }
-  const l13Max = isV2 ? comfortTargets.maxNonPercOnsetsPerSec : 4;
+  const l13Max = isV2 || hasGate9 ? comfortTargets.maxNonPercOnsetsPerSec : 4;
   const l13Ok = maxNonPercOnsetsPerSec <= l13Max;
 
   // Tier A metrics: PLR, Sonic Negative Space %, Limiter GR
@@ -527,7 +528,7 @@ export function checkAcousticLaw(
   }
   const sonicNegativeSpacePct =
     momentaryBlocks.length > 0 ? detRound((100 * negSpaceCount) / momentaryBlocks.length, 1) : 0;
-  const [nsLo, nsHi] = isV2 ? comfortTargets.sonicNegativeSpaceRangePct : [22, Infinity];
+  const [nsLo, nsHi] = comfortTargets.negativeSpacePct ?? (isV2 ? comfortTargets.sonicNegativeSpaceRangePct : [22, Infinity]);
   const negSpaceOk = sonicNegativeSpacePct >= nsLo && sonicNegativeSpacePct <= nsHi;
   const [cenLo, cenHi] = isV2 ? comfortTargets.centroidHzRange : [1200, 2800];
 

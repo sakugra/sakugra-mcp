@@ -6,32 +6,16 @@
 import { cos, exp, sin } from './detMath.ts';
 import {
   BlendMode, DiegeticHudSpec, EditorialPrimitiveSpec, LayerMaskSpec, ShotPeelSpec, SignalDriverSpec, AtomicOperatorSpec,
-  filmColor, filmFrame, filmId, filmRef, filmVec3, firstDuplicateId, operatorLayerRefs, spanError, taggedUnion,
+  BackdropOpticsSpec, KeyframeCurve, filmColor, filmFrame, filmId, filmRef, filmVec3, firstDuplicateId, operatorLayerRefs, spanError, taggedUnion,
 } from './filmAlchemy.ts';
 import { VIDEO_FPS } from './music/time.ts';
 import { arr, bool, int, lit, num, obj, opt, rec, refine, str, tup, type Infer } from './schema.ts';
 import { resolveStyleCartridge } from './styleCartridges.ts';
 
-export const KEYFRAME_INTERPS = ['linear', 'step', 'bezier', 'spring'] as const;
+// `KEYFRAME_INTERPS` and `KeyframeCurve` live in filmAlchemy.ts (operators reference them); index re-exports both.
 /** Default spring constants (unit mass, time in seconds on the 60 fps film clock). */
 export const SPRING_DEFAULT_STIFFNESS = 170;
 export const SPRING_DEFAULT_DAMPING = 26;
-
-/**
- * One key. `interp` shapes the segment from this key to the next (default linear).
- * Bezier tangents are CSS cubic-bezier control points in normalized segment space:
- * this key's `outTangent` is P1, the next key's `inTangent` is P2. x must lie in [0, 1].
- */
-export const KeyframeCurve = obj({
-  frame: filmFrame,
-  value: num(),
-  interp: opt(lit(...KEYFRAME_INTERPS)),
-  inTangent: opt(tup(num({ min: 0, max: 1 }), num())),
-  outTangent: opt(tup(num({ min: 0, max: 1 }), num())),
-  stiffness: opt(num({ gt: 0 })),
-  damping: opt(num({ min: 0 })),
-});
-export type KeyframeCurve = Infer<typeof KeyframeCurve>;
 
 export const KeyframeTrack = refine(
   arr(KeyframeCurve, { min: 1 }),
@@ -250,6 +234,8 @@ const layerBase = {
   toFrame: opt(filmFrame),
   cartridgeId: opt(filmId),
   peel: opt(ShotPeelSpec),
+  backdropOptics: opt(BackdropOpticsSpec),
+  dynamicKey: opt(bool()),
 };
 const PartOverrides = refine(
   rec(obj({ materialRef: opt(filmRef), tintHex: opt(filmColor) })),
@@ -275,6 +261,17 @@ const STAGE_LAYER_VARIANTS = {
   cel_overlay: obj({ ...layerBase, kind: lit('cel_overlay'), cel: CelOverlaySpec }),
   hud_overlay: obj({ ...layerBase, kind: lit('hud_overlay'), hud: DiegeticHudSpec }),
   solid_slab: obj({ ...layerBase, kind: lit('solid_slab'), colorHex: filmColor, width: num({ gt: 0 }), height: num({ gt: 0 }) }),
+  sdf_march: obj({
+    ...layerBase,
+    kind: lit('sdf_march'),
+    scene: filmRef,
+    bpm: opt(num({ gt: 0 })),
+    startFrame: opt(filmFrame),
+    marchWidth: opt(int({ min: 1 })),
+    marchHeight: opt(int({ min: 1 })),
+    audioLayerId: opt(filmId),
+    enableXrayScan: opt(bool()),
+  }),
 };
 export const STAGE_LAYER_KINDS = Object.keys(STAGE_LAYER_VARIANTS) as (keyof typeof STAGE_LAYER_VARIANTS)[];
 /** Discriminated on `kind`. */

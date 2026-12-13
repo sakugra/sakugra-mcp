@@ -1,9 +1,8 @@
 /**
- * 4-Tier Curated Style Roster & Medium Suitability Router (`cartridgeRoster.ts`).
+ * Curated Style Roster & Medium Suitability Router (`cartridgeRoster.ts`).
  *
- * Enforces the Stage-1 66-Session Adversarial Audit Verdicts across all 33 canonical IDs
- * without mutating `STYLE_CARTRIDGES` object literals (preserving 100% of pinned receipts & goldens):
- *    hidden from default pickers while cleanly routing legacy calls/receipts to canonical hosts.
+ * Maps all 33 canonical IDs by medium suitability without mutating `STYLE_CARTRIDGES`
+ * object literals (preserving 100% of pinned receipts & goldens):
  */
 import { LEGACY_STYLE_CARTRIDGE_ID_ALIASES } from './styleCartridges.ts';
 

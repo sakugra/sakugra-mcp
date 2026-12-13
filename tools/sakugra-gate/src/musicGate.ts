@@ -26,6 +26,7 @@ import {
   RAVE_PROFILE_WINDOWS,
   resolveComfortTargets,
 } from './acousticComfort.ts';
+import { GATE9_PROFILES, isGate9Profile, normalizeGate9Profile, type Gate9Profile } from './gate9Profiles.ts';
 import {
   MUSIC_SIGHT_PLATE_SIZE,
   renderMusicSightPlate,
@@ -121,9 +122,10 @@ export const SONIC_MIX_PROFILE_WINDOWS: Readonly<Record<SonicMixProfileId, Sonic
 };
 
 export function getSonicMixProfileWindows(profile?: string): SonicMixProfileWindows {
-  if (profile === 'rave-hyperpop' || profile === 'S-rave') return RAVE_PROFILE_WINDOWS;
-  if (profile && profile in SONIC_MIX_PROFILE_WINDOWS) {
-    return SONIC_MIX_PROFILE_WINDOWS[profile as SonicMixProfileId];
+  const mapped = isGate9Profile(profile) ? GATE9_PROFILES[profile].mixProfile : profile;
+  if (mapped === 'rave-hyperpop' || mapped === 'S-rave') return RAVE_PROFILE_WINDOWS;
+  if (mapped && mapped in SONIC_MIX_PROFILE_WINDOWS) {
+    return SONIC_MIX_PROFILE_WINDOWS[mapped as SonicMixProfileId];
   }
   return SONIC_MIX_PROFILE_WINDOWS['engraved-chamber'];
 }
@@ -155,7 +157,9 @@ export interface MusicGateInput {
   readonly right?: AudioBufferLike;
   readonly sampleRate?: number;
   readonly expectedFrames?: number;
-  readonly profile?: string;
+  readonly profile?: Gate9Profile | (string & {});
+  /** Gate 9 genre profile (`'widescreen-noir'` accepted as a deprecated `cinematic_impact` alias): supplies the mix profile when `profile` / mix plan / score give none. */
+  readonly gate9Profile?: Gate9Profile;
   readonly exportProfile?: 'master' | 'social';
   readonly mixPlan?: MixPlan;
   readonly pcmSha256?: string;
@@ -194,9 +198,15 @@ export interface MusicGateResult {
  */
 export function runMusicGate(input: MusicGateInput): MusicGateResult {
   const isV2 = (input.gateVersion ?? 1) === 2;
-  const rawProfile =
+  const g9Prop = normalizeGate9Profile(input.gate9Profile);
+  const rawInput =
     input.profile ?? input.mixPlan?.profile ?? (isV2 ? input.score?.sonic?.cartridge : undefined);
-  const profileName = isV2 ? resolveComfortTargets(rawProfile).profile : rawProfile;
+  const g9 = isGate9Profile(rawInput) ? rawInput : g9Prop;
+  const comfortInput = isGate9Profile(rawInput)
+    ? GATE9_PROFILES[rawInput].mixProfile
+    : rawInput ?? (g9Prop ? GATE9_PROFILES[g9Prop].mixProfile : undefined);
+  const profileName = isV2 ? resolveComfortTargets(comfortInput).profile : comfortInput;
+  const lawProfile = g9 ?? profileName;
 
   const tierT = checkAcousticIntegrity({
     left: input.left,
@@ -222,7 +232,7 @@ export function runMusicGate(input: MusicGateInput): MusicGateResult {
       left: input.left,
       right: input.right,
       sampleRate: input.sampleRate,
-      profile: profileName,
+      profile: lawProfile,
       profileWindows,
       mixPlan: input.mixPlan,
       stems: input.stems,

@@ -229,3 +229,120 @@ export function measurePerceptualHarshness(x: Float64Array, sr: number): Percept
   const perceptualHarshnessScore = r3(Math.max(amBuzzDetected ? Math.max(buzzScore, 0.5) : Math.min(buzzScore, 0.49), clamp(upperMidGlarePct / (2 * T.maxGlarePct), 0, 1)));
   return { perceptualHarshnessScore, amBuzzDetected, amBuzzMs, upperMidGlarePct, warnings };
 }
+
+// ------------------------------------------------------------------ narrowband whistle + vacuum hiss (W2-A)
+
+export const ARTIFACT_TARGETS = {
+  whistleMinHz: 2000,
+  /** Peak must sit this far over the median of its +-12 bins. */
+  whistleOverMedianDb: 12,
+  whistleMinWindows: 3,
+  /** Windows quieter than this (RMS dBFS) are not scanned. */
+  whistleGateDbfs: -60,
+  hissMinHz: 6000,
+  /** Constant HF floor above this level (dBFS, band power) inside a vacuum is audible hiss. */
+  hissFloorDbfs: -72,
+  /** ... and "constant" means the per-frame HF level moves less than this (dB) across the vacuum. */
+  hissMaxSpreadDb: 3,
+} as const;
+
+export interface NarrowbandWhistle {
+  detected: boolean;
+  /** Longest run of consecutive 8192-sample windows holding the same flagged peak. */
+  maxRunWindows: number;
+  freqHz: number;
+  /** Peak level over the surrounding median, dB. */
+  overMedianDb: number;
+}
+
+/** 8192-sample Hann FFT, 50% hop: a peak > 2 kHz >= 12 dB over its +-12 bin median, on the same bin (+-2) for >= 3 consecutive windows. */
+export function detectNarrowbandWhistle(x: ArrayLike<number>, sr: number): NarrowbandWhistle {
+  const T = ARTIFACT_TARGETS, N = 8192, hop = N / 2, win = hann(N), df = sr / N, n = x.length;
+  const re = new Float64Array(N), im = new Float64Array(N), p = new Float64Array(N / 2 + 1), nb: number[] = [];
+  const k0 = Math.max(13, Math.ceil(T.whistleMinHz / df)), k1 = Math.min(N / 2 - 13, Math.floor(20000 / df));
+  let run = 0, prevK = -99, best = 0, bestK = 0, bestDb = 0;
+  for (let a = 0; a + N <= n; a += hop) {
+    let e = 0;
+    for (let k = 0; k < N; k++) {
+      e += x[a + k] * x[a + k];
+      re[k] = x[a + k] * win[k];
+      im[k] = 0;
+    }
+    let hitK = -1, hitDb = 0;
+    if (db10(e / N + 1e-30) > T.whistleGateDbfs) {
+      fft(re, im);
+      let mean = 0;
+      for (let k = 0; k <= N / 2; k++) mean += p[k] = re[k] * re[k] + im[k] * im[k];
+      mean /= N / 2 + 1;
+      for (let k = k0; k <= k1; k++) {
+        if (p[k] < mean || p[k] < p[k - 1] || p[k] < p[k + 1]) continue;
+        nb.length = 0;
+        for (let j = k - 12; j <= k + 12; j++) if (j !== k) nb.push(p[j]);
+        nb.sort((u, v) => u - v);
+        const over = db10(p[k] / ((nb[11] + nb[12]) / 2 + 1e-30));
+        if (over >= T.whistleOverMedianDb && over > hitDb) { hitK = k; hitDb = over; }
+      }
+    }
+    run = hitK >= 0 && Math.abs(hitK - prevK) <= 2 ? run + 1 : hitK >= 0 ? 1 : 0;
+    prevK = hitK >= 0 ? hitK : -99;
+    if (run > best) { best = run; bestK = hitK; bestDb = hitDb; }
+  }
+  return { detected: best >= T.whistleMinWindows, maxRunWindows: best, freqHz: Math.round(bestK * df), overMedianDb: r1(bestDb) };
+}
+
+export interface VacuumHiss {
+  detected: boolean;
+  vacuumsChecked: number;
+  /** Highest constant HF (> 6 kHz) floor found inside a vacuum, dBFS (-Infinity when none qualifies). */
+  floorDb: number;
+}
+
+/** Broadband noise floor above 6 kHz that stays constant (spread <= 3 dB over >= 3 frames) inside a declared vacuum. */
+export function detectHiss(x: ArrayLike<number>, sr: number, vacuums: readonly { startSec: number; endSec: number }[]): VacuumHiss {
+  const T = ARTIFACT_TARGETS, N = 512, hop = N / 2, win = hann(N), df = sr / N, k0 = Math.ceil(T.hissMinHz / df);
+  let wn = 0;
+  for (let k = 0; k < N; k++) wn += win[k] * win[k];
+  const re = new Float64Array(N), im = new Float64Array(N);
+  let floorDb = -Infinity, checked = 0;
+  for (const v of vacuums) {
+    const a0 = Math.max(0, Math.round(v.startSec * sr)), a1 = Math.min(x.length, Math.round(v.endSec * sr)), lv: number[] = [];
+    for (let a = a0; a + N <= a1; a += hop) {
+      for (let k = 0; k < N; k++) { re[k] = x[a + k] * win[k]; im[k] = 0; }
+      fft(re, im);
+      let hf = 0;
+      for (let k = k0; k < N / 2; k++) hf += re[k] * re[k] + im[k] * im[k];
+      lv.push(db10((2 * hf) / (N * wn) + 1e-30));
+    }
+    if (lv.length < 3) continue;
+    checked++;
+    const lo = Math.min(...lv), hi = Math.max(...lv);
+    if (hi - lo <= T.hissMaxSpreadDb && lo > T.hissFloorDbfs) floorDb = Math.max(floorDb, lo);
+  }
+  return { detected: floorDb > -Infinity, vacuumsChecked: checked, floorDb: r1(floorDb) };
+}
+
+export interface ArtifactCheck {
+  id: string;
+  ok: boolean;
+  value: number;
+  want: string;
+  hard: boolean;
+}
+
+/** Whistle + hiss for the sight analysis: hard checks when `hard`, else advisory warnings (legacy default profile). */
+export function measureSpectralArtifacts(x: ArrayLike<number>, sr: number, vacuums: readonly { startSec: number; endSec: number }[], hard: boolean): { checks: ArtifactCheck[]; warnings: string[] } {
+  const w = detectNarrowbandWhistle(x, sr), h = detectHiss(x, sr, vacuums);
+  if (hard) {
+    return {
+      checks: [
+        { id: 'spectral.narrowband_whistle', ok: !w.detected, value: w.maxRunWindows, want: `< ${ARTIFACT_TARGETS.whistleMinWindows} windows on one > 2 kHz peak >= 12 dB over its median`, hard },
+        { id: 'spectral.vacuum_hiss', ok: !h.detected, value: h.floorDb, want: `no constant > 6 kHz floor above ${ARTIFACT_TARGETS.hissFloorDbfs} dBFS inside a vacuum`, hard },
+      ],
+      warnings: [],
+    };
+  }
+  const warnings: string[] = [];
+  if (w.detected) warnings.push(`harshness.narrowband_whistle: ${w.freqHz} Hz peak ${w.overMedianDb} dB over its median for ${w.maxRunWindows} consecutive 8192-sample windows`);
+  if (h.detected) warnings.push(`harshness.vacuum_hiss: constant > 6 kHz floor ${h.floorDb} dBFS inside a vacuum`);
+  return { checks: [], warnings };
+}
