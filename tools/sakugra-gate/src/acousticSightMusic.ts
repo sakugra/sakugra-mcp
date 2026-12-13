@@ -371,7 +371,7 @@ export function renderMusicSightPlate(input: MusicSightPlateInput): MusicSightPl
       const c = tierLChecks[i];
       const col = Math.floor(i / 7);
       const row = i % 7;
-      badge(lx0 + col * 72, sy0 + row * 19, 68, 15, `${c.id} ${c.ok ? 'OK' : 'FAIL'}`, c.ok, 7);
+      badge(lx0 + col * 72, sy0 + row * 19, 68, 15, `${c.id} ${c.skipped ? 'N/A' : c.ok ? 'OK' : 'FAIL'}`, c.ok, 7);
     }
   } else {
     const colW = 86;
@@ -391,7 +391,7 @@ export function renderMusicSightPlate(input: MusicSightPlateInput): MusicSightPl
       const row = i % 7;
       const cx = sx0 + col * 88;
       const cy = sy0 + row * 19;
-      badge(cx, cy, 80, 15, `${c.id} ${c.ok ? 'OK' : 'FAIL'}`, c.ok);
+      badge(cx, cy, 80, 15, `${c.id} ${c.skipped ? 'N/A' : c.ok ? 'OK' : 'FAIL'}`, c.ok);
     }
   }
 

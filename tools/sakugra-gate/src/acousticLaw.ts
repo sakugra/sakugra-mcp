@@ -8,6 +8,7 @@
 import {
   CANONICAL_SPECTRAL_BANDS as B,
   SHORT_CLIP_LRA_THRESHOLD_SEC,
+  STANDALONE_COMPOSER_VERSION,
   clamp,
   type MixPlan,
   type Score,
@@ -565,7 +566,7 @@ export function checkAcousticLaw(
     skipped?: boolean,
   ): MusicGateCheck => ({ tier, id, name, ok, value, want, ...(skipped ? { skipped: true } : {}) });
 
-  const checks: MusicGateCheck[] = [
+  const lawChecks: MusicGateCheck[] = [
     mk(
       'L',
       'L1',
@@ -685,6 +686,16 @@ export function checkAcousticLaw(
     ),
     mk('A', 'A.centroid_hz', 'Spectral centroid window', centroidHz >= cenLo && centroidHz <= cenHi, centroidHz, `${cenLo}..${cenHi} Hz`),
   ];
+
+  // Standalone scores have no drop or hero impact, so the checks that measure one do not apply.
+  const noDrop = input.score?.composerVersion === STANDALONE_COMPOSER_VERSION && impacts.length === 0;
+  const checks = noDrop
+    ? lawChecks.map((c) =>
+        ['L2', 'L4', 'L5', 'L8', 'L17'].includes(c.id)
+          ? { ...c, ok: true, skipped: true, value: 'n/a (standalone: no drop or impact)' }
+          : c,
+      )
+    : lawChecks;
 
   const failures = checks
     .filter((c) => c.tier === 'L' && !c.ok)

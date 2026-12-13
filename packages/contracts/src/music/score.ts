@@ -22,6 +22,9 @@ export const MODE_NAMES = [
 
 export type ModeName = (typeof MODE_NAMES)[number];
 
+/** `composerVersion` of picture-free scores: dry mix, no cues, drop-only Gate 9 checks skipped. */
+export const STANDALONE_COMPOSER_VERSION = '0.3.0-standalone';
+
 export const SONIC_CARTRIDGE_IDS = [
   'S-A1',
   'S-B1',
