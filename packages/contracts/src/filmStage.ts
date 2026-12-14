@@ -271,6 +271,8 @@ const STAGE_LAYER_VARIANTS = {
     marchHeight: opt(int({ min: 1 })),
     audioLayerId: opt(filmId),
     enableXrayScan: opt(bool()),
+    computeBackend: opt(lit('auto', 'vulkan', 'cpu')),
+    sceneParams: opt(rec(num())),
   }),
 };
 export const STAGE_LAYER_KINDS = Object.keys(STAGE_LAYER_VARIANTS) as (keyof typeof STAGE_LAYER_VARIANTS)[];

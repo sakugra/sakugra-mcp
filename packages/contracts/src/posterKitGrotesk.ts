@@ -1,7 +1,7 @@
 /**
  * T4 Monumental Display Grotesk — analytical SDF alphabet (`posterKitGrotesk.ts`).
  *
- * `A-Z`, `0-9`, space and `. - / : + × # _` in a unit cap-height em (y down, cap 0..1) built from
+ * `A-Z`, `0-9`, space and `. - / : + × # _ , ' " ! ? ( ) & % @ ; $` in a unit cap-height em (y down, cap 0..1) built from
  * exact rect / rounded-rect-ring / flat-stroke SDFs, with a variable stem `weight` (`0.12..0.32` of
  * the cap height), four `variant`s (`solid`, `inline` hairline groove, `cutout` knock-out contour,
  * `spiked` rave razor terminals) and `0°` / `90°` architectural lockups (`orientation`).
@@ -33,7 +33,7 @@ export interface GroteskTextOptions {
   readonly trackingEm?: number;
   readonly orientation?: PosterOrientation;
   readonly variant?: GroteskVariant;
-  /** Opt-in lowercase `a-z` and extended punctuation `, ' " ! ? ( ) & % @ ;` (default `false`: uppercases `a-z`). */
+  /** Opt-in lowercase `a-z` (default `false`: uppercases `a-z`; display punctuation is always enabled). */
   readonly mixedCase?: boolean;
 }
 
@@ -45,8 +45,8 @@ export interface GroteskTextMetrics {
   readonly heightPx: number;
 }
 
-export const GROTESK_CHARSET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .-/:+×#_';
-export const GROTESK_MIXED_CHARSET = `${GROTESK_CHARSET}abcdefghijklmnopqrstuvwxyz,'"!?()&%@;`;
+export const GROTESK_CHARSET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .-/:+×#_,'\"!?()&%@;$";
+export const GROTESK_MIXED_CHARSET = `${GROTESK_CHARSET}abcdefghijklmnopqrstuvwxyz`;
 
 const XH = 0.28;
 const DESC = 1.24;
@@ -81,6 +81,13 @@ const six: GlyphFn = (x, y, t) =>
 const pBowl = (x: number, y: number, t: number, w: number): number =>
   min(R(x, y, 0, 0, t, 1), RR(x, y, 0, 0, w, 0.58 + t * 0.5, 0.25, t), R(x, y, 0, 0, 0.3, t), R(x, y, 0, 0.58 - t * 0.5, 0.3, 0.58 + t * 0.5));
 const ring = (x: number, y: number, t: number): number => RR(x, y, 0, 0, 0.9, 1, 0.45, t);
+const sGlyph: GlyphFn = (x, y, t) => {
+  const ts = min(t, 0.22);
+  return min(
+    max(RR(x, y, 0, 0, 0.72, 0.5 + ts * 0.5, 0.24, ts), -R(x, y, 0.36, ts, 1, 0.5 - ts * 0.5 + 0.01)),
+    max(RR(x, y, 0, 0.5 - ts * 0.5, 0.72, 1, 0.26, ts), -R(x, y, -1, 0.5 + ts * 0.5 - 0.01, 0.36, 1 - ts)),
+  );
+};
 
 const GLYPHS: Readonly<Record<string, GlyphDef>> = {
   A: { w: 0.86, d: (x, y, t) => clipX(min(dg(x, y, t * 0.55, 1, 0.43, 0, t), dg(x, y, 0.86 - t * 0.55, 1, 0.43, 0, t), R(x, y, 0.2, 0.64, 0.66, 0.64 + t * 0.85)), x, 0.86) },
@@ -101,16 +108,7 @@ const GLYPHS: Readonly<Record<string, GlyphDef>> = {
   P: { w: 0.72, d: (x, y, t) => pBowl(x, y, t, 0.72) },
   Q: { w: 0.9, d: (x, y, t) => min(ring(x, y, t), dg(x, y, 0.56, 0.72, 0.9, 1.08, t, 0.6, 1.08)) },
   R: { w: 0.76, d: (x, y, t) => min(pBowl(x, y, t, 0.72), clipX(dg(x, y, 0.34, 0.58, 0.76 - t * 0.55, 1, t, 0.58, 1), x, 0.76)) },
-  S: {
-    w: 0.72,
-    d: (x, y, t) => {
-      const ts = min(t, 0.22);
-      return min(
-        max(RR(x, y, 0, 0, 0.72, 0.5 + ts * 0.5, 0.24, ts), -R(x, y, 0.36, ts, 1, 0.5 - ts * 0.5 + 0.01)),
-        max(RR(x, y, 0, 0.5 - ts * 0.5, 0.72, 1, 0.26, ts), -R(x, y, -1, 0.5 + ts * 0.5 - 0.01, 0.36, 1 - ts)),
-      );
-    },
-  },
+  S: { w: 0.72, d: sGlyph },
   T: { w: 0.74, d: (x, y, t) => min(R(x, y, 0, 0, 0.74, t), R(x, y, 0.37 - t * 0.5, 0, 0.37 + t * 0.5, 1)) },
   U: { w: 0.78, d: (x, y, t) => max(RR(x, y, 0, -0.6, 0.78, 1, 0.36, t), -y) },
   V: { w: 0.84, d: (x, y, t) => clipX(min(dg(x, y, t * 0.55, 0, 0.42, 1, t), dg(x, y, 0.84 - t * 0.55, 0, 0.42, 1, t)), x, 0.84) },
@@ -347,7 +345,7 @@ const GLYPHS: Readonly<Record<string, GlyphDef>> = {
       );
     },
   },
-  // Opt-in punctuation & symbols: , ' " ! ? ( ) & % @ ;
+  // Display punctuation & symbols (always enabled, even when mixedCase=false): , ' " ! ? ( ) & % @ ; $
   ',': {
     w: (t) => t * 1.2,
     d: (x, y, t) => min(R(x, y, 0, 1 - t * 1.1, t * 1.1, 1), dg(x, y, t * 0.75, 0.95, 0, DESC, t * 0.72, 0.9, DESC)),
@@ -406,6 +404,13 @@ const GLYPHS: Readonly<Record<string, GlyphDef>> = {
         R(x, y, 0, 1 - t * 1.1, t * 1.1, 1),
         dg(x, y, t * 0.75, 0.95, 0, DESC, t * 0.72, 0.9, DESC),
       ),
+  },
+  $: {
+    w: 0.72,
+    d: (x, y, t) => {
+      const bv = min(t * 0.65, 0.15);
+      return min(sGlyph(x, y, t), R(x, y, 0.36 - bv * 0.5, -0.08, 0.36 + bv * 0.5, 1.08));
+    },
   },
 };
 

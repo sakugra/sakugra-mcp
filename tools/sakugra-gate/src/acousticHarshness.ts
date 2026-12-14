@@ -255,11 +255,47 @@ export interface NarrowbandWhistle {
   overMedianDb: number;
 }
 
+function overLocalMedianDb(p: Float64Array, k: number, nb: number[]): number {
+  const lo = Math.max(0, k - 12), hi = Math.min(p.length - 1, k + 12);
+  nb.length = 0;
+  for (let j = lo; j <= hi; j++) if (j !== k) nb.push(p[j]);
+  nb.sort((u, v) => u - v);
+  const mid = nb.length >> 1;
+  const med = nb.length % 2 ? nb[mid] : (nb[mid - 1] + nb[mid]) / 2;
+  return db10(p[k] / (med + 1e-30));
+}
+
+function isSupportedHarmonic(
+  p: Float64Array,
+  hitK: number,
+  df: number,
+  sub2kTotalPow: number,
+  maxSub2kPeak: number,
+  nb: number[],
+): boolean {
+  const pk = p[hitK];
+  if (pk > sub2kTotalPow * 0.25 || pk > maxSub2kPeak * 2.0) return false;
+  const f = hitK * df;
+  const minPow = pk * 0.25;
+  for (let m = 2; m <= 8; m++) {
+    const fSub = f / m;
+    if (fSub < 100 || fSub > 1950) continue;
+    const center = Math.round(fSub / df);
+    const kLo = Math.max(1, center - 2), kHi = Math.min(p.length - 2, center + 2);
+    for (let kSub = kLo; kSub <= kHi; kSub++) {
+      if (p[kSub] < minPow || p[kSub] < p[kSub - 1] || p[kSub] < p[kSub + 1]) continue;
+      if (overLocalMedianDb(p, kSub, nb) >= 10) return true;
+    }
+  }
+  return false;
+}
+
 /** 8192-sample Hann FFT, 50% hop: a peak > 2 kHz >= 12 dB over its +-12 bin median, on the same bin (+-2) for >= 3 consecutive windows. */
 export function detectNarrowbandWhistle(x: ArrayLike<number>, sr: number): NarrowbandWhistle {
   const T = ARTIFACT_TARGETS, N = 8192, hop = N / 2, win = hann(N), df = sr / N, n = x.length;
   const re = new Float64Array(N), im = new Float64Array(N), p = new Float64Array(N / 2 + 1), nb: number[] = [];
   const k0 = Math.max(13, Math.ceil(T.whistleMinHz / df)), k1 = Math.min(N / 2 - 13, Math.floor(20000 / df));
+  const kLow0 = Math.max(1, Math.ceil(80 / df)), kLow1 = Math.min(N / 2 - 1, Math.floor(1950 / df));
   let run = 0, prevK = -99, best = 0, bestK = 0, bestDb = 0;
   for (let a = 0; a + N <= n; a += hop) {
     let e = 0;
@@ -274,13 +310,18 @@ export function detectNarrowbandWhistle(x: ArrayLike<number>, sr: number): Narro
       let mean = 0;
       for (let k = 0; k <= N / 2; k++) mean += p[k] = re[k] * re[k] + im[k] * im[k];
       mean /= N / 2 + 1;
+      let sub2kTotalPow = 0, maxSub2kPeak = 0;
+      for (let j = kLow0; j <= kLow1; j++) {
+        sub2kTotalPow += p[j];
+        if (p[j] > maxSub2kPeak) maxSub2kPeak = p[j];
+      }
       for (let k = k0; k <= k1; k++) {
         if (p[k] < mean || p[k] < p[k - 1] || p[k] < p[k + 1]) continue;
-        nb.length = 0;
-        for (let j = k - 12; j <= k + 12; j++) if (j !== k) nb.push(p[j]);
-        nb.sort((u, v) => u - v);
-        const over = db10(p[k] / ((nb[11] + nb[12]) / 2 + 1e-30));
-        if (over >= T.whistleOverMedianDb && over > hitDb) { hitK = k; hitDb = over; }
+        const over = overLocalMedianDb(p, k, nb);
+        if (over >= T.whistleOverMedianDb && over > hitDb && !isSupportedHarmonic(p, k, df, sub2kTotalPow, maxSub2kPeak, nb)) {
+          hitK = k;
+          hitDb = over;
+        }
       }
     }
     run = hitK >= 0 && Math.abs(hitK - prevK) <= 2 ? run + 1 : hitK >= 0 ? 1 : 0;

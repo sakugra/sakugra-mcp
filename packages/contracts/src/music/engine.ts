@@ -137,6 +137,11 @@ export const MOD_TARGETS = [
   'pan',
   'gain',
   'amp',
+  'fm_index',
+  'sync_ratio',
+  'notch_hz',
+  'shimmer',
+  'delay_send',
 ] as const;
 export type ModTarget = (typeof MOD_TARGETS)[number] | (string & {});
 
